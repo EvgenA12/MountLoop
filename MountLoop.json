@@ -2,7 +2,7 @@
   "Author": "MountLoop",
   "Name": "MountLoop",
   "InternalName": "MountLoop",
-  "AssemblyVersion": "0.1.0.0",
+  "AssemblyVersion": "0.1.1.0",
   "Description": "/mountloop — выбор испытания, состав группы и запуск. Требуются Boss Mod Reborn и Rotation Solver Reborn.",
   "ApplicableVersion": "any",
   "DalamudApiLevel": 15,
