@@ -71,6 +71,13 @@ public sealed unsafe partial class Plugin
         try { Tick(); } catch (Exception ex) { Fail(ex); }
     }
 
+    void FollowTrial(Trial selected)
+    {
+        trial = selected;
+        trialTerritory = territories[trial.Duty];
+        SyncSelf();
+    }
+
     void Tick()
     {
         if (condition[ConditionFlag.BetweenAreas] || condition[ConditionFlag.BetweenAreas51] ||
@@ -140,7 +147,7 @@ public sealed unsafe partial class Plugin
             return;
         }
         mismatchedSince = null;
-        if (Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
+        if (leader && Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
         var finder = ContentsFinder.Instance();
         if (finder == null) { if (elapsed > 30000) Pause("Duty Finder недоступен."); return; }
         ref var q = ref finder->QueueInfo;
@@ -158,10 +165,18 @@ public sealed unsafe partial class Plugin
                 if (Now - cycle.ReadySince > 10000) Pause("Нет данных о приглашении.");
                 return;
             }
-            if (q.PoppedQueueEntry.Id != trial.Duty || q.PoppedQueueEntry.ContentType != ContentsType.Regular ||
+            if (q.PoppedQueueEntry.ContentType != ContentsType.Regular ||
                 !q.PoppedContentIsUnrestrictedParty || q.PoppedContentIsLevelSync || (int)q.PoppedContentLootRule != 0 ||
                 q.PoppedContentIsMinimalIL || q.PoppedContentIsExplorerMode || q.PoppedContentIsSilenceEcho)
             { Pause("Приглашение не соответствует бою или режиму."); return; }
+            var selected = cycle.ResolveTrial(trials, trial, leader, q.PoppedQueueEntry.Id);
+            if (selected == null) { Pause("Бой не поддерживается или приглашение изменилось."); return; }
+            if (!leader && cycle.ConfirmedDuty == null)
+            {
+                FollowTrial(selected);
+                cycle.ConfirmedDuty = selected.Duty;
+                if (Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
+            }
             if (q.QueueState == QueueState.Accepted)
             {
                 cycle.Commenced = true;
@@ -190,9 +205,19 @@ public sealed unsafe partial class Plugin
         }
         if (phase == Phase.Waiting && q.QueueState == QueueState.Queued)
         {
+            uint queued = 0;
             foreach (var entry in q.QueuedEntries)
-                if (entry.ContentType == ContentsType.Regular && entry.Id == trial.Duty)
-                { Set(Phase.Submitted, "Ожидаю готовности задания."); return; }
+            {
+                if (entry.ContentType == ContentsType.None || entry.Id == 0) continue;
+                if (entry.ContentType != ContentsType.Regular || queued != 0) { queued = 0; break; }
+                queued = entry.Id;
+            }
+            if (queued != 0 && cycle.ResolveTrial(trials, trial, leader, queued) is { } queuedTrial)
+            {
+                if (!leader) FollowTrial(queuedTrial);
+                Set(Phase.Submitted, "Ожидаю готовности задания.");
+                return;
+            }
         }
         if (q.QueueState == QueueState.None && !condition[ConditionFlag.InDutyQueue] &&
             (cycle.ReadySince.HasValue || phase is Phase.Accepted or Phase.Submitted))

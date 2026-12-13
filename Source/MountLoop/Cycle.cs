@@ -11,6 +11,14 @@ internal sealed class Cycle
     internal readonly Dictionary<LootKey, long> Sent = new();
     internal readonly Dictionary<uint, (long At, int Attempts)> Interactions = new();
     internal readonly HashSet<uint> Opened = new();
+    internal uint? ConfirmedDuty;
+    internal Trial? ResolveTrial(List<Trial> catalog, Trial current, bool leader, uint id)
+    {
+        if (leader || ConfirmedDuty.HasValue || Commenced)
+            return current.Duty == id ? current : null;
+        return catalog.Find(t => t.Duty == id);
+    }
+
     internal bool Pulled, Commenced;
     internal bool Targeted { get; set; }
     internal bool InBattle { get; set; }

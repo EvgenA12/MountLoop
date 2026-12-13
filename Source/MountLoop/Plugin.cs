@@ -175,6 +175,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     }
     void Stop(string reason)
     {
+        if (Running && !leader) trial = trials.Find(t => t.Duty == cfg.Duty) ?? trials.First();
         Set(Phase.Idle, reason);
         Disengage(); HaltWalk(); RestoreFinder();
         chat.Print("[MountLoop] " + status);
@@ -192,11 +193,12 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             { status = "Начните вне задания и очереди."; return; }
             if (!Loaded("BossModReborn") || !Loaded("RotationSolver") || Loaded("BossMod"))
             { status = "Нужны BossModReborn и RotationSolver. Отключите обычный BossMod."; return; }
-            SyncSelf();
-            if (Progress.Complete(team, Owners)) { status = "Маунт уже есть у всех."; return; }
+            leader = IsLeader();
+            if (leader) SyncSelf();
+            if (leader && Progress.Complete(team, Owners)) { status = "Маунт уже есть у всех."; return; }
             module = Module();
             if (Active()) { status = "Перед стартом выключите RSR. Плагин включит Auto в бою."; return; }
-            leader = IsLeader(); runs = queueFailures = 0; uncertain = victory = false;
+            runs = queueFailures = 0; uncertain = victory = false;
             self = player.ContentId;
             Wait();
         }

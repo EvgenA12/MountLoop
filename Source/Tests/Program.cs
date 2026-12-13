@@ -2,6 +2,14 @@ using MountLoop;
 Member[] team=[new(10,"One Name",23),new(11,"One Name",24),new(12,"Other Name",23)];
 int count=0;
 void Test(bool result){if(!result) throw new Exception($"Failure #{count+1}"); count++;}
+Trial a = new(1,11,21,"A","X"), b = new(2,12,22,"B","Y");
+var follow = new Cycle();
+Test(follow.ResolveTrial([a,b], a, false, 2) == b);
+Test(follow.ResolveTrial([a,b], a, true, 2) == null);
+Test(follow.ResolveTrial([a,b], a, false, 3) == null);
+follow.ConfirmedDuty = 2;
+Test(follow.ResolveTrial([a,b], b, false, 1) == null);
+Test(follow.ResolveTrial([a,b], b, false, 2) == b);
 Test(!Progress.Complete([],[]));
 Test(!Progress.Complete(team,[10,11,90]));
 Test(Progress.Complete(team,[10,11,12,90]));

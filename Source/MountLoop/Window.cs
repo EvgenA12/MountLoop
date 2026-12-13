@@ -13,6 +13,8 @@ public sealed unsafe partial class Plugin
         try
         {
             if (!shown) return;
+            if (Running ? !leader : !IsLeader())
+                ImGui.TextWrapped("Бой выбирается автоматически по заявке лидера. Отметки относятся к показанному бою.");
             ImGui.BeginDisabled(Running);
             ImGui.SetNextItemWidth(-1);
             if (ImGui.BeginCombo("##trial", trial.Name))
