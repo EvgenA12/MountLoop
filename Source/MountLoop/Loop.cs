@@ -19,6 +19,30 @@ namespace MountLoop;
 
 public sealed unsafe partial class Plugin
 {
+    // Client loot action, 16 slots. Check the following instruction as well to disambiguate the two copies.
+    static readonly string NeedSignature = "41 83 F8 10 0F 83 9B 00 00 00 48 89 5C 24 08 48 89 74 24 10 57 48 81 EC 80 0F 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 70 0F 00 00 48 8B F1 41 8B D8 48 8B 0D ?? ?? ?? ?? 8B FA E8 ?? ?? ?? ?? 4C 6B CB 44 45 33 C0 " + string.Concat(Enumerable.Repeat("?? ", 103)) + "89 91 50 04";
+    readonly delegate* unmanaged<Loot*, RollResult, uint, void> roll;
+    long? needSent;
+
+    string? TryNeed(Loot* loot, int slot)
+    {
+        if (!cfg.AutoNeed || Owners.Contains(player.ContentId) || awarded) return null;
+        ref var item = ref loot->Items[slot];
+        if (item.RollResult == RollResult.Needed) return "Need принят. Ожидаю раздачу.";
+        if (item.RollResult != RollResult.UnAwarded || item.RollState == RollState.Rolled) return null;
+        if (roll == null || item.RollState != RollState.UpToNeed)
+            return "Авто-Need недоступен. Проверьте окно добычи.";
+        if (needSent is long at)
+            return Now - at < 4000 ? "Отправлен Need." : "Need не подтверждён. Проверьте бросок вручную.";
+        if (Inventory.Instance()->GetEmptySlotsInBag() == 0) return "Освободите место в инвентаре.";
+        if (slot >= 16 || !Progress.CanNeed(trial.Item, item.ItemId, cfg.AutoNeed, HaveItem(),
+            item.RollState == RollState.UpToNeed, item.RollResult == RollResult.UnAwarded,
+            needSent.HasValue, Inventory.Instance()->GetEmptySlotsInBag() > 0)) return null;
+        needSent = Now;
+        roll(loot, RollResult.Needed, (uint)slot);
+        return "Отправлен Need на " + trial.Reward;
+    }
+
     void Update(IFramework _)
     {
         if (!Running || Now < next) return;
@@ -121,6 +145,7 @@ public sealed unsafe partial class Plugin
     {
         if (phase != Phase.Fighting || e.ContentFinderCondition.RowId != trial.Duty) return;
         runs++;
+        needSent = null;
         Set(Phase.Looting, "Ожидаю сундук и раздачу добычи.");
         Disengage();
     }
@@ -166,16 +191,24 @@ public sealed unsafe partial class Plugin
         var chest = objects.Where(o => o.ObjectKind == ObjectKind.Treasure && o.IsTargetable)
             .OrderBy(o => Vector3.DistanceSquared(o.Position, objects.LocalPlayer!.Position)).FirstOrDefault();
         bool pending = false;
-        foreach (ref var item in Loot.Instance()->Items)
+        var loot = Loot.Instance();
+        if (loot == null) { emptySince = 0; return; }
+        string? needStatus = null;
+        for (var slot = 0; slot < loot->Items.Length; slot++)
         {
+            ref var item = ref loot->Items[slot];
             if (item.ItemId == 0 || item.ItemId == uint.MaxValue || item.ItemCount == 0) continue;
-            if (item.ItemId == trial.Item) dropSeen = true;
+            if (item.ItemId == trial.Item)
+            {
+                dropSeen = true;
+                needStatus = TryNeed(loot, slot);
+            }
             if (item.Time > 0 || item.RollResult == RollResult.UnAwarded) pending = true;
         }
         if (pending)
         {
             sawLoot = true; emptySince = 0;
-            status = "Идёт раздача. Сделайте Need / Greed / Pass.";
+            status = needStatus ?? "Ожидаю раздачу. Проверьте оставшиеся предметы.";
             HaltWalk();
             return;
         }
@@ -210,5 +243,7 @@ public sealed unsafe partial class Plugin
         EventFramework.LeaveCurrentContent(false);
     }
 }
+
+
 
 

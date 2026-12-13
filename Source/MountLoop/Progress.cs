@@ -5,6 +5,10 @@ internal record Trial(uint Duty, uint Item, uint Mount, string Name, string Rewa
 
 internal static class Progress
 {
+    internal static bool CanNeed(uint target, uint item, bool enabled, bool owned,
+        bool needAllowed, bool unrolled, bool sent, bool hasSpace) =>
+        enabled && target != 0 && item == target && !owned && needAllowed && unrolled && !sent && hasSpace;
+
     internal static readonly (uint Duty, uint Item)[] Catalog = [
         (63,7844),(64,7846),(65,7845),(73,7847),(78,8212),(80,9354),
         (87,14086),(89,14085),(91,14087),(135,14088),(170,15432),(184,16562),(224,17007),

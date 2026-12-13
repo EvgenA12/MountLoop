@@ -28,6 +28,8 @@ public sealed unsafe partial class Plugin
             ImGui.TextUnformatted(trial.Reward + "   /   Unrestricted Party");
             if (ImGui.Checkbox("Подходить к сундуку через vnavmesh (лидер)", ref cfg.Walk)) Save();
             ImGui.EndDisabled();
+            if (ImGui.Checkbox("Авто-Need только на выбранного маунта", ref cfg.AutoNeed)) Save();
+            if (cfg.AutoNeed && roll == null) ImGui.TextWrapped("Авто-Need недоступен в этой версии игры. Нажмите Need вручную.");
             ImGui.Separator();
             var roster = Running ? team : Members();
             ImGui.TextUnformatted($"Получили   {roster.Count(m => Owners.Contains(m.Id))} / {roster.Length}     •     Побед   {runs}");
@@ -50,7 +52,7 @@ public sealed unsafe partial class Plugin
             else if (ImGui.Button("Запустить", new Vector2(160, 32))) Start();
             ImGui.TextWrapped(status);
             ImGui.Separator();
-            ImGui.TextWrapped("До запуска выключите AI и RSR. Лидер регистрирует группу. Роллы вручную. Закрытие окна не останавливает фарм.");
+            ImGui.TextWrapped("До запуска выключите AI и RSR. Остальной лут разберите вручную. Закрытие окна не останавливает фарм.");
         }
         finally { ImGui.End(); }
     }

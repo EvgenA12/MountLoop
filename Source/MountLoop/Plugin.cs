@@ -19,6 +19,7 @@ public sealed class Settings : IPluginConfiguration
     public uint Duty = 63;
     public Dictionary<uint, HashSet<ulong>> Owners = new();
     public bool Walk;
+    public bool AutoNeed = true;
 }
 
 public sealed unsafe partial class Plugin : IDalamudPlugin
@@ -53,11 +54,14 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
 
     public Plugin(IDalamudPluginInterface pi, ICommandManager commands, IFramework frame,
         IPartyList party, IPlayerState player, IDutyState duty, ICondition condition, IChatGui chat,
-        IGameGui gui, IObjectTable objects, IDataManager data, IPluginLog log)
+        IGameGui gui, IObjectTable objects, IDataManager data, IPluginLog log, ISigScanner scanner)
     {
         this.pi = pi; this.commands = commands; this.frame = frame; this.party = party; this.player = player;
         this.duty = duty; this.condition = condition; this.chat = chat; this.gui = gui; this.objects = objects; this.log = log;
         cfg = pi.GetPluginConfig() as Settings ?? new();
+        if (scanner.TryScanText(NeedSignature, out var address))
+            roll = (delegate* unmanaged<Loot*, RollResult, uint, void>)address;
+        else log.Warning("Auto-Need unavailable. Roll manually.");
         var duties = data.GetExcelSheet<ContentFinderCondition>();
         var items = data.GetExcelSheet<Item>();
         foreach (var (id, item) in Progress.Catalog)
