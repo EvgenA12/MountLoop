@@ -1,0 +1,9 @@
+{
+  "Author": "MountLoop",
+  "Name": "MountLoop",
+  "InternalName": "MountLoop",
+  "Punchline": "Повторные заходы на Extreme для сбора маунтов.",
+  "Description": "/mountloop — выбор испытания, состав группы и запуск. Требуются Boss Mod Reborn и Rotation Solver Reborn.",
+  "ApplicableVersion": "any",
+  "DalamudApiLevel": 15
+}
