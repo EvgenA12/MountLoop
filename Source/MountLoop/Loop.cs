@@ -1,3 +1,4 @@
+using Treasure = FFXIVClientStructs.FFXIV.Client.Game.Object.Treasure;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Inventory = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager;
 using Dalamud.Game.Chat;
@@ -22,112 +23,200 @@ public sealed unsafe partial class Plugin
     // Client loot action, 16 slots. Check the following instruction as well to disambiguate the two copies.
     static readonly string NeedSignature = "41 83 F8 10 0F 83 9B 00 00 00 48 89 5C 24 08 48 89 74 24 10 57 48 81 EC 80 0F 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 70 0F 00 00 48 8B F1 41 8B D8 48 8B 0D ?? ?? ?? ?? 8B FA E8 ?? ?? ?? ?? 4C 6B CB 44 45 33 C0 " + string.Concat(Enumerable.Repeat("?? ", 103)) + "89 91 50 04";
     readonly delegate* unmanaged<Loot*, RollResult, uint, void> roll;
-    long? needSent;
-
-    string? TryNeed(Loot* loot, int slot)
+    void Pause(string reason)
     {
-        if (!cfg.AutoNeed || Owners.Contains(player.ContentId) || awarded) return null;
-        ref var item = ref loot->Items[slot];
-        if (item.RollResult == RollResult.Needed) return "Need принят. Ожидаю раздачу.";
-        if (item.RollResult != RollResult.UnAwarded || item.RollState == RollState.Rolled) return null;
-        if (roll == null || item.RollState != RollState.UpToNeed)
-            return "Авто-Need недоступен. Проверьте окно добычи.";
-        if (needSent is long at)
-            return Now - at < 4000 ? "Отправлен Need." : "Need не подтверждён. Проверьте бросок вручную.";
-        if (Inventory.Instance()->GetEmptySlotsInBag() == 0) return "Освободите место в инвентаре.";
-        if (slot >= 16 || !Progress.CanNeed(trial.Item, item.ItemId, cfg.AutoNeed, HaveItem(),
-            item.RollState == RollState.UpToNeed, item.RollResult == RollResult.UnAwarded,
-            needSent.HasValue, Inventory.Instance()->GetEmptySlotsInBag() > 0)) return null;
-        needSent = Now;
-        roll(loot, RollResult.Needed, (uint)slot);
-        return "Отправлен Need на " + trial.Reward;
+        if (phase != Phase.Paused) beforePause = phase;
+        Set(Phase.Paused, reason);
+        Disengage(); HaltWalk();
+        open = true;
+        chat.Print("[MountLoop] Пауза. " + reason);
+    }
+
+    void Resume()
+    {
+        if (phase != Phase.Paused || !player.IsLoaded || player.ContentId != self) return;
+        try
+        {
+            if (Bound)
+            {
+                if (duty.ContentFinderCondition.RowId != trial.Duty ||
+                    beforePause is not (Phase.Fighting or Phase.Looting or Phase.Leaving))
+                { status = "Выйдите из задания перед продолжением."; return; }
+                if (victory)
+                {
+                    cycle.Interactions.Clear();
+                    nextInteract = 0;
+                    Set(Phase.Looting, "Повторно проверяю раздачу.");
+                }
+                else Set(Phase.Fighting, "Возобновляю бой.");
+            }
+            else
+            {
+                if (condition[ConditionFlag.InDutyQueue] || ContentsFinder.Instance()->QueueInfo.QueueState != QueueState.None)
+                { status = "Дождитесь окончания текущей очереди."; return; }
+                if (!Progress.Same(team, Members()) || party.IsAlliance || IsLeader() != leader)
+                { status = "Восстановите состав и лидера или запустите фарм заново."; return; }
+                queueFailures = 0;
+                Wait();
+            }
+            blockedSince = departedSince = null;
+        }
+        catch (Exception ex) { Fail(ex); }
     }
 
     void Update(IFramework _)
     {
-        if (!Running || Now < next) return;
+        if (!Running || phase == Phase.Paused || Now < next) return;
         next = Now + 350;
         try { Tick(); } catch (Exception ex) { Fail(ex); }
     }
+
     void Tick()
     {
-        if (condition[ConditionFlag.BetweenAreas] || condition[ConditionFlag.BetweenAreas51]) return;
-        if (!player.IsLoaded || objects.LocalPlayer == null)
+        if (condition[ConditionFlag.BetweenAreas] || condition[ConditionFlag.BetweenAreas51] ||
+            !player.IsLoaded || objects.LocalPlayer == null || condition[ConditionFlag.WatchingCutscene] ||
+            condition[ConditionFlag.WatchingCutscene78] || condition[ConditionFlag.OccupiedInCutSceneEvent])
         {
-            if (Now - since > 60000) Stop("Персонаж недоступен.");
+            blockedSince ??= Now;
+            if (Now - blockedSince > 300000) Pause("Долгая загрузка или кат-сцена. Продолжите после перехода.");
             return;
         }
-        if (condition[ConditionFlag.WatchingCutscene] || condition[ConditionFlag.WatchingCutscene78] ||
-           condition[ConditionFlag.OccupiedInCutSceneEvent]) return;
+        blockedSince = null;
+        if (player.ContentId != self) { Pause("Сменился персонаж."); return; }
         var elapsed = Now - since;
-        if (phase == Phase.Leaving)
+        if (phase is Phase.Fighting or Phase.Looting or Phase.Leaving)
         {
-            if (!Bound && elapsed > 2500)
+            if (!Bound)
             {
+                if (!Cycle.StableExit(false, Now, ref departedSince)) return;
+                Disengage(); HaltWalk();
+                if (!Owners.Contains(self) && HaveItem()) awarded = true;
                 SyncSelf();
-                if (Progress.Complete(team, Owners)) Stop("Все получили маунта. Фарм завершён.");
-                else Wait();
+                if (Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
+                if (victory && (dropSeen || uncertain) && !awarded && !manualClear)
+                { Pause("Сверьте отметки получения маунта и нажмите «Продолжить»."); return; }
+                Wait();
+                status = "Выход подтверждён. Жду готовности группы к следующему заходу.";
+                return;
             }
-            else if (elapsed > 60000) Stop("Не удалось выйти из задания.");
-            return;
+            Cycle.StableExit(true, Now, ref departedSince);
+            if (phase == Phase.Leaving)
+            {
+                if (elapsed > 30000) Pause("Выход не подтвердился. Проверьте состояние Duty.");
+                return;
+            }
         }
+
         if (Bound)
         {
-            if (phase == Phase.Waiting) { Stop("Вход без проверки приглашения."); return; }
-            uint id = duty.ContentFinderCondition.RowId;
-            if (id == 0 && phase is Phase.Accepted or Phase.Submitted && elapsed < 60000) return;
-            if (id != trial.Duty) { Stop("Другое задание. Автоматизация отключена."); return; }
+            var id = duty.ContentFinderCondition.RowId;
+            if (id == 0)
+            {
+                mismatchedSince ??= Now;
+                if (Now - mismatchedSince > 30000) Pause("Не удалось определить Duty.");
+                return;
+            }
+            mismatchedSince = null;
+            if (id != trial.Duty) { Pause("Вход в другое задание."); return; }
             if (phase == Phase.Looting) { LootTick(); return; }
             if (phase != Phase.Fighting)
             {
-                sawLoot = manualClear = uncertain = dropSeen = awarded = false; emptySince = nextInteract = 0;
-                Set(Phase.Fighting, "В бою");
-                Engage();
+                if (phase == Phase.Waiting && !cycle.Commenced && cycle.ReadySince == null && cycle.Owner != CommenceOwner.YesAlready)
+                { Pause("Вход без проверенной заявки."); return; }
+                queueFailures = 0;
+                sawLoot = manualClear = uncertain = dropSeen = awarded = victory = false;
+                nextInteract = 0;
+                Set(Phase.Fighting, "Ожидаю начала боя.");
             }
-            else if (Now >= checkCombat)
-            {
-                module = Module();
-                if (!Active()) Rotation(1);
-                checkCombat = Now + 5000;
-            }
+            CombatTick();
             return;
         }
-        if (phase is Phase.Fighting or Phase.Looting) { Stop("Задание покинуто вручную."); return; }
+
         if (!Progress.Same(team, Members()) || party.IsAlliance || IsLeader() != leader)
         {
-            if (phase != Phase.Waiting || elapsed > 10000) Stop("Состав группы или лидер изменился.");
+            mismatchedSince ??= Now;
+            status = "Ожидаю исходный состав группы.";
+            if (Now - mismatchedSince > 30000) Pause("Состав или лидер изменился.");
             return;
         }
+        mismatchedSince = null;
         if (Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
-        if (phase == Phase.Waiting && Inventory.Instance()->GetEmptySlotsInBag() == 0)
-        { Stop("Инвентарь заполнен."); return; }
         var finder = ContentsFinder.Instance();
+        if (finder == null) { if (elapsed > 30000) Pause("Duty Finder недоступен."); return; }
         ref var q = ref finder->QueueInfo;
-        if (q.QueueState == QueueState.Ready && phase != Phase.Accepted)
+
+        if (q.QueueState is QueueState.Ready or QueueState.Accepted)
         {
+            if (phase == Phase.Accepted)
+            {
+                if (elapsed > 60000) Pause("Не удалось подтвердить переход в Duty.");
+                return;
+            }
+            if (q.PoppedQueueEntry.Id == 0 || q.PoppedQueueEntry.ContentType == ContentsType.None)
+            {
+                cycle.ReadySince ??= Now;
+                if (Now - cycle.ReadySince > 10000) Pause("Нет данных о приглашении.");
+                return;
+            }
             if (q.PoppedQueueEntry.Id != trial.Duty || q.PoppedQueueEntry.ContentType != ContentsType.Regular ||
-               !q.PoppedContentIsUnrestrictedParty || q.PoppedContentIsLevelSync ||
-               q.PoppedContentIsMinimalIL || q.PoppedContentIsExplorerMode || q.PoppedContentIsSilenceEcho)
-            { Stop("Запрос не совпадает с выбранным боем или режимом."); return; }
+                !q.PoppedContentIsUnrestrictedParty || q.PoppedContentIsLevelSync || (int)q.PoppedContentLootRule != 0 ||
+                q.PoppedContentIsMinimalIL || q.PoppedContentIsExplorerMode || q.PoppedContentIsSilenceEcho)
+            { Pause("Приглашение не соответствует бою или режиму."); return; }
+            if (q.QueueState == QueueState.Accepted)
+            {
+                cycle.Commenced = true;
+                Set(Phase.Accepted, "Вход подтверждён.");
+                return;
+            }
+            if (cycle.ReadySince == null && cycle.Owner == CommenceOwner.Local) cycle.Owner = ConfirmOwner();
+            cycle.ReadySince ??= Now;
+            if (Now - cycle.ReadySince > 50000) { Pause("Подтверждение не получено. Проверьте очередь."); return; }
+            if (cycle.Commenced) { status = "Commence отправлен. Ожидаю подтверждения."; return; }
+            if (!cfg.AutoCommence || cycle.Owner != CommenceOwner.Local)
+            {
+                status = cfg.AutoCommence && cycle.Owner == CommenceOwner.YesAlready ?
+                    "Commence передан YesAlready." : "Подтвердите вход вручную. Проверьте YesAlready.";
+                return;
+            }
             var addon = gui.GetAddonByName<AddonContentsFinderConfirm>("ContentsFinderConfirm");
-            if (addon == null || !addon->IsVisible || !addon->IsFullyLoaded() ||
-               addon->CommenceButton == null || !addon->CommenceButton->IsEnabled) return;
+            if (addon == null || !addon->IsVisible || !addon->IsFullyLoaded() || addon->CommenceButton == null ||
+                !addon->CommenceButton->IsEnabled || Now - cycle.ReadySince < 1200) return;
+            cycle.Owner = ConfirmOwner();
+            if (!cycle.ClaimCommence(Now, q.QueueState == QueueState.Ready)) return;
             AtkValue value = default;
             value.SetInt(8);
-            Set(Phase.Accepted, "Подтверждение входа…");
             addon->FireCallback(1, &value, true);
             return;
         }
-        if (phase is Phase.Accepted or Phase.Submitted)
+        if (phase == Phase.Waiting && q.QueueState == QueueState.Queued)
         {
-            if (elapsed > 90000 || (q.QueueState == QueueState.None && elapsed > 15000))
-                Stop("Вход не состоялся. Проверьте очередь и готовность группы.");
+            foreach (var entry in q.QueuedEntries)
+                if (entry.ContentType == ContentsType.Regular && entry.Id == trial.Duty)
+                { Set(Phase.Submitted, "Ожидаю готовности задания."); return; }
+        }
+        if (q.QueueState == QueueState.None && !condition[ConditionFlag.InDutyQueue] &&
+            (cycle.ReadySince.HasValue || phase is Phase.Accepted or Phase.Submitted))
+        {
+            departedSince ??= Now;
+            if (Now - departedSince < 15000) return;
+            if (++queueFailures >= 3) Pause("Три неудачных входа. Проверьте группу и штрафы.");
+            else Wait();
             return;
         }
-        if (!leader || elapsed < 8000 || q.QueueState != QueueState.None || condition[ConditionFlag.InDutyQueue] ||
-           condition[ConditionFlag.InCombat] || condition[ConditionFlag.Occupied] || condition[ConditionFlag.Casting]) return;
+        departedSince = null;
+        if (phase is Phase.Accepted or Phase.Submitted || q.QueueState != QueueState.None || condition[ConditionFlag.InDutyQueue])
+        {
+            if (elapsed > 180000) Pause("Очередь не завершилась.");
+            return;
+        }
+        if (!leader) { if (elapsed > 600000) Pause("Нет заявки лидера."); return; }
+        if (elapsed < 8000) return;
+        if (Inventory.Instance()->GetEmptySlotsInBag() == 0) { Pause("Инвентарь заполнен."); return; }
+        if (condition[ConditionFlag.InCombat] || condition[ConditionFlag.Occupied] || condition[ConditionFlag.Casting] ||
+            party.Any(m => m.Territory.RowId == trialTerritory))
+        { if (elapsed > 120000) Pause("Группа ещё не готова к регистрации."); return; }
         if (finder->IsMinimalIL || finder->IsExplorerMode || finder->IsSilenceEcho || (int)finder->LootRules != 0)
-        { Stop("Отключите дополнительные ограничения и выберите обычный лут."); return; }
+        { Pause("Отключите дополнительные ограничения и выберите обычный лут."); return; }
         if (!changedFinder)
         {
             priorUnsynced = finder->IsUnrestrictedParty;
@@ -143,15 +232,18 @@ public sealed unsafe partial class Plugin
 
     void Cleared(IDutyStateEventArgs e)
     {
-        if (phase != Phase.Fighting || e.ContentFinderCondition.RowId != trial.Duty) return;
+        if (victory || e.ContentFinderCondition.RowId != trial.Duty ||
+            (phase != Phase.Fighting && !(phase == Phase.Paused && beforePause == Phase.Fighting) &&
+             !(Bound && phase is Phase.Accepted or Phase.Submitted))) return;
         runs++;
-        needSent = null;
+        victory = true;
+        if (phase == Phase.Paused) { beforePause = Phase.Looting; return; }
         Set(Phase.Looting, "Ожидаю сундук и раздачу добычи.");
         Disengage();
     }
     void OnLog(ILogMessage entry)
     {
-        if (phase is not (Phase.Fighting or Phase.Looting)) return;
+        if (phase is not (Phase.Fighting or Phase.Looting or Phase.Leaving) && !(phase == Phase.Paused && victory && Bound)) return;
         if (entry.LogMessageId is not (750 or 751 or 1232 or 1233 or 1259 or 1606 or 1607 or 2071 or 2072 or 4440 or 9927)) return;
         if (!entry.TryGetIntParameter(0, out int id) || id != trial.Item) return;
         try
@@ -169,7 +261,7 @@ public sealed unsafe partial class Plugin
     // A linked recipient is useful when the structured notification omitted the world.
     void OnChat(IHandleableChatMessage message)
     {
-        if (phase is not (Phase.Looting or Phase.Fighting) || !uncertain || awarded ||
+        if (phase is not (Phase.Looting or Phase.Fighting or Phase.Leaving) || !uncertain || awarded ||
            message.LogKind != Dalamud.Game.Text.XivChatType.LootNotice) return;
         try
         {
@@ -184,66 +276,122 @@ public sealed unsafe partial class Plugin
         }
         catch (Exception ex) { log.Error(ex, "Linked loot message"); }
     }
+    string? RollOnce(Loot* loot, int slot)
+    {
+        ref var item = ref loot->Items[slot];
+        var key = new LootKey(item.ChestObjectId, item.ChestItemIndex, item.ItemId);
+        if (item.RollResult != RollResult.UnAwarded || item.RollState is RollState.Rolled or RollState.Unavailable) return null;
+        if (cycle.Sent.TryGetValue(key, out var at))
+            return Now - at > 5000 ? "Нет подтверждения броска. Проверьте окно добычи." : "Ожидаю подтверждения броска.";
+        bool target = item.ItemId == trial.Item;
+        bool owned = target && (Owners.Contains(self) || HaveItem());
+        var choice = Cycle.Decide(trial.Item, item.ItemId, owned, cfg.AutoNeed, cfg.AutoPass,
+            item.RollState == RollState.UpToNeed && item.LootMode == LootMode.Normal,
+            item.RollState is RollState.UpToNeed or RollState.UpToGreed or RollState.UpToPass,
+            item.RollResult == RollResult.UnAwarded, false, !target || Inventory.Instance()->GetEmptySlotsInBag() > 0);
+        if (choice == Choice.None || roll == null || slot >= 16)
+            return "Нужен ручной бросок. Проверьте доступность Need и место в сумке.";
+        if (item.ItemId != key.Item || item.ChestObjectId != key.Chest || item.ChestItemIndex != key.Index ||
+            item.RollResult != RollResult.UnAwarded) return null;
+        cycle.Sent.Add(key, Now);
+        roll(loot, choice == Choice.Need ? RollResult.Needed : RollResult.Passed, (uint)slot);
+        return choice == Choice.Need ? "Отправлен Need на " + trial.Reward : "Отправлен Pass.";
+    }
+
+    bool OthersLeft()
+    {
+        if (team.Length < 2 || party.IsAlliance) return false;
+        if (party.Length == 0) return true;
+        return party.Any(m => m.ContentId == self) && party.All(m => m.ContentId == self ||
+            (m.ContentId != 0 && m.Territory.RowId != 0 && m.Territory.RowId != client.TerritoryType && m.GameObject == null));
+    }
+
     void LootTick()
     {
-        if (!Owners.Contains(player.ContentId) && HaveItem()) awarded = true;
+        if (Now - since > 420000) { Pause("Раздача или сундук не завершились. Проверьте лут и продолжите."); return; }
+        if (!Owners.Contains(self) && HaveItem()) awarded = true;
         SyncSelf();
-        var chest = objects.Where(o => o.ObjectKind == ObjectKind.Treasure && o.IsTargetable)
-            .OrderBy(o => Vector3.DistanceSquared(o.Position, objects.LocalPlayer!.Position)).FirstOrDefault();
-        bool pending = false;
         var loot = Loot.Instance();
-        if (loot == null) { emptySince = 0; return; }
-        string? needStatus = null;
+        if (loot == null) { cycle.EmptyFrom = null; return; }
+        bool pending = false;
+        string? message = null;
+        int sentBefore = cycle.Sent.Count;
         for (var slot = 0; slot < loot->Items.Length; slot++)
         {
             ref var item = ref loot->Items[slot];
-            if (item.ItemId == 0 || item.ItemId == uint.MaxValue || item.ItemCount == 0) continue;
-            if (item.ItemId == trial.Item)
-            {
-                dropSeen = true;
-                needStatus = TryNeed(loot, slot);
-            }
-            if (item.Time > 0 || item.RollResult == RollResult.UnAwarded) pending = true;
+            if (item.ItemId is 0 or uint.MaxValue) continue;
+            sawLoot = true;
+            if (item.ChestObjectId != 0) cycle.Opened.Add(item.ChestObjectId);
+            if (item.ItemId == trial.Item) dropSeen = true;
+            // A local Need/Pass is not a distribution result. Wait for the live entry to clear.
+            if (Cycle.Distributed(item.RollResult == RollResult.Awarded, item.Time)) continue;
+            pending = true;
+            if (item.ItemCount == 0 || cycle.Sent.Count != sentBefore) continue;
+            var info = RollOnce(loot, slot);
+            if (info != null) message = info;
         }
         if (pending)
         {
-            sawLoot = true; emptySince = 0;
-            status = needStatus ?? "Ожидаю раздачу. Проверьте оставшиеся предметы.";
+            cycle.EmptyFrom = null;
+            status = message ?? "Ожидаю завершения раздачи у всей группы.";
             HaltWalk();
             return;
         }
-        if (chest != null && !manualClear)
+
+        bool present = false, unopened = false;
+        Dalamud.Game.ClientState.Objects.Types.IGameObject? chest = null;
+        foreach (var obj in objects.Where(o => o.ObjectKind == ObjectKind.Treasure))
         {
-            emptySince = 0;
+            var state = ((Treasure*)obj.Address)->State;
+            if (state == Treasure.TreasureState.FadedOut) continue;
+            present = true;
+            if (state is Treasure.TreasureState.Opened or Treasure.TreasureState.FadingOut)
+            {
+                cycle.Opened.Add(obj.EntityId);
+                sawLoot = true;
+                continue;
+            }
+            if (cycle.Opened.Contains(obj.EntityId) && state is not (Treasure.TreasureState.Opening or Treasure.TreasureState.Unopened)) continue;
+            unopened = true;
+            if (state == Treasure.TreasureState.Unopened && obj.IsTargetable &&
+                (chest == null || Vector3.DistanceSquared(obj.Position, objects.LocalPlayer!.Position) <
+                    Vector3.DistanceSquared(chest.Position, objects.LocalPlayer.Position))) chest = obj;
+        }
+        if (unopened)
+        {
+            cycle.EmptyFrom = null;
             status = "Ожидаю открытия сундука.";
-            if (!leader || Now < nextInteract) return;
+            if (!leader || chest == null) { HaltWalk(); return; }
+            if (Now < nextInteract) return;
             nextInteract = Now + 2500;
             var dist = Vector3.Distance(chest.Position, objects.LocalPlayer!.Position);
             if (dist < 3.3f)
             {
                 HaltWalk();
+                cycle.Interactions.TryGetValue(chest.EntityId, out var last);
+                if (last.Attempts >= 3) { Pause("Не удалось открыть сундук. Откройте вручную и продолжите."); return; }
+                if (last.Attempts > 0 && Now - last.At < 5000) return;
+                cycle.Interactions[chest.EntityId] = (Now, last.Attempts + 1);
                 TargetSystem.Instance()->InteractWithObject((NativeObject*)chest.Address, false);
-                sawLoot = true;
             }
-            else if (cfg.Walk && Loaded("vnavmesh") && !moving &&
-                pi.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady").InvokeFunc() &&
-                !pi.GetIpcSubscriber<bool>("vnavmesh.Path.IsRunning").InvokeFunc())
-                moving = pi.GetIpcSubscriber<Vector3, bool, bool>("vnavmesh.SimpleMove.PathfindAndMoveTo").InvokeFunc(chest.Position, false);
+            else if (cfg.Walk && Loaded("vnavmesh"))
+            {
+                if (pi.GetIpcSubscriber<bool>("vnavmesh.Path.IsRunning").InvokeFunc()) return;
+                moving = false;
+                if (pi.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady").InvokeFunc())
+                    moving = pi.GetIpcSubscriber<Vector3, bool, bool>("vnavmesh.SimpleMove.PathfindAndMoveTo").InvokeFunc(chest.Position, false);
+            }
             return;
         }
+
         HaltWalk();
-        if ((uncertain || dropSeen) && !awarded && !manualClear) { status = "Получатель не определён. Сверьте отметки и подтвердите раздачу."; return; }
-        if (!sawLoot && !manualClear && !Progress.Complete(team, Owners))
-        { status = "Не вижу лут. Проверьте сундук и подтвердите раздачу."; return; }
-        if (emptySince == 0) emptySince = Now;
-        status = "Проверяю завершение раздачи…";
-        if (Now - emptySince < 6000 || Now - since < 10000 || condition[ConditionFlag.InCombat] ||
-            !EventFramework.CanLeaveCurrentContent()) return;
+        bool othersLeft = OthersLeft();
+        bool evidence = sawLoot || manualClear || (cycle.Interactions.Count > 0 && !present) || othersLeft;
+        status = !evidence ? "Проверяю появление сундука и лута." :
+            present && !othersLeft ? "Раздача завершена. Ожидаю исчезновения сундука или выхода остальных." : "Проверяю завершение раздачи.";
+        if (!cycle.CanExit(Now, pending, evidence, unopened, present, othersLeft) ||
+            condition[ConditionFlag.InCombat] || !EventFramework.CanLeaveCurrentContent()) return;
         Set(Phase.Leaving, "Выход из задания…");
         EventFramework.LeaveCurrentContent(false);
     }
 }
-
-
-
-

@@ -1,0 +1,67 @@
+using System.Text.Json;
+
+namespace MountLoop;
+
+internal enum Choice { None, Need, Pass }
+internal enum CommenceOwner { Local, YesAlready, Unknown }
+internal readonly record struct LootKey(uint Chest, uint Index, uint Item);
+
+internal sealed class Cycle
+{
+    internal readonly Dictionary<LootKey, long> Sent = new();
+    internal readonly Dictionary<uint, (long At, int Attempts)> Interactions = new();
+    internal readonly HashSet<uint> Opened = new();
+    internal bool Pulled, Commenced;
+    internal bool Targeted { get; set; }
+    internal bool InBattle { get; set; }
+
+    internal static bool StableExit(bool bound, long now, ref long? firstOutside)
+    {
+        if (bound) { firstOutside = null; return false; }
+        firstOutside ??= now;
+        return now - firstOutside >= 2000;
+    }
+    internal long? EmptyFrom;
+    internal CommenceOwner Owner;
+    internal long? ReadySince;
+
+    internal static Choice Decide(uint target, uint item, bool owned, bool need, bool pass,
+        bool allowsNeed, bool allowsPass, bool unrolled, bool sent, bool space)
+    {
+        if (!unrolled || sent || item is 0 or uint.MaxValue || target == 0) return Choice.None;
+        if (target != item || owned) return pass && allowsPass ? Choice.Pass : Choice.None;
+        return Progress.CanNeed(target, item, need, owned, allowsNeed, unrolled, sent, space) ? Choice.Need : Choice.None;
+    }
+
+    internal static bool Distributed(bool awarded, float time) => awarded && time <= 0;
+
+    internal bool CanExit(long now, bool pending, bool evidence, bool unopened, bool present, bool othersLeft)
+    {
+        if (pending || !evidence || unopened) { EmptyFrom = null; return false; }
+        EmptyFrom ??= now;
+        return now - EmptyFrom >= 1500 && (!present || othersLeft);
+    }
+
+    internal bool ClaimCommence(long now, bool ready)
+    {
+        ReadySince ??= now;
+        if (!ready || Commenced || Owner != CommenceOwner.Local || now - ReadySince < 1200) return false;
+        return Commenced = true;
+    }
+
+    internal static CommenceOwner ReadSettings(string json)
+    {
+        using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+        var root = doc.RootElement;
+        if (root.TryGetProperty("Enabled", out var enabled) && !enabled.GetBoolean()) return CommenceOwner.Local;
+        if (!root.TryGetProperty("ContentsFinderConfirmEnabled", out var enabledConfirm)) return CommenceOwner.Unknown;
+        return enabledConfirm.GetBoolean() ? CommenceOwner.YesAlready : CommenceOwner.Local;
+    }
+
+    internal bool ClaimPull(bool inCombat, bool autoAttacking, bool targetReady)
+    {
+        if (inCombat || autoAttacking) Pulled = true;
+        if (Pulled || !targetReady) return false;
+        return Pulled = true;
+    }
+}

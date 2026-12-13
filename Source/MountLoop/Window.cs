@@ -8,7 +8,7 @@ public sealed unsafe partial class Plugin
     void Draw()
     {
         if (!open) return;
-        ImGui.SetNextWindowSize(new Vector2(540, 460), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new Vector2(570, 570), ImGuiCond.FirstUseEver);
         var shown = ImGui.Begin("MountLoop  /  Extreme", ref open);
         try
         {
@@ -29,7 +29,10 @@ public sealed unsafe partial class Plugin
             if (ImGui.Checkbox("Подходить к сундуку через vnavmesh (лидер)", ref cfg.Walk)) Save();
             ImGui.EndDisabled();
             if (ImGui.Checkbox("Авто-Need только на выбранного маунта", ref cfg.AutoNeed)) Save();
-            if (cfg.AutoNeed && roll == null) ImGui.TextWrapped("Авто-Need недоступен в этой версии игры. Нажмите Need вручную.");
+            if (ImGui.Checkbox("Pass на остальной лут и уже полученного маунта", ref cfg.AutoPass)) Save();
+            if (ImGui.Checkbox("Авто-Commence с проверкой YesAlready", ref cfg.AutoCommence)) Save();
+            if (ImGui.Checkbox("Выбрать босса и включить автоатаку", ref cfg.AutoPull)) Save();
+            if ((cfg.AutoNeed || cfg.AutoPass) && roll == null) ImGui.TextWrapped("Автоброски недоступны. Распределите добычу вручную.");
             ImGui.Separator();
             var roster = Running ? team : Members();
             ImGui.TextUnformatted($"Получили   {roster.Count(m => Owners.Contains(m.Id))} / {roster.Length}     •     Побед   {runs}");
@@ -46,13 +49,18 @@ public sealed unsafe partial class Plugin
             if (Running)
             {
                 if (ImGui.Button("Остановить", new Vector2(160, 32))) Stop("Остановлено. Текущая очередь не отменена.");
+                if (phase == Phase.Paused)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.Button("Продолжить", new Vector2(160, 32))) Resume();
+                }
                 if (phase == Phase.Fighting) ImGui.TextUnformatted(module ? "BMR • модуль активен" : "BMR • нет активного модуля");
                 if (phase == Phase.Looting && ImGui.Button("Сундуки проверены, лут разобран")) manualClear = true;
             }
             else if (ImGui.Button("Запустить", new Vector2(160, 32))) Start();
             ImGui.TextWrapped(status);
             ImGui.Separator();
-            ImGui.TextWrapped("До запуска выключите AI и RSR. Остальной лут разберите вручную. Закрытие окна не останавливает фарм.");
+            ImGui.TextWrapped("Ручной выход не останавливает фарм. Для остановки используйте /mountloop stop. После паузы — /mountloop resume.");
         }
         finally { ImGui.End(); }
     }

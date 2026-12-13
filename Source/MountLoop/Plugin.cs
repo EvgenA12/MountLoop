@@ -1,3 +1,4 @@
+using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Configuration;
 using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Conditions;
@@ -20,6 +21,9 @@ public sealed class Settings : IPluginConfiguration
     public Dictionary<uint, HashSet<ulong>> Owners = new();
     public bool Walk;
     public bool AutoNeed = true;
+    public bool AutoPass = true;
+    public bool AutoPull = true;
+    public bool AutoCommence = true;
 }
 
 public sealed unsafe partial class Plugin : IDalamudPlugin
@@ -36,6 +40,17 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     readonly IGameGui gui;
     readonly IObjectTable objects;
     readonly IPluginLog log;
+    readonly ITargetManager targets;
+    readonly IAddonLifecycle lifecycle;
+    readonly IClientState client;
+    Cycle cycle = new();
+    long? blockedSince, departedSince, mismatchedSince;
+    int queueFailures, rotationAttempts;
+    ulong self;
+    uint trialTerritory;
+    readonly Dictionary<uint, uint> territories = new();
+    bool victory;
+    Phase beforePause;
     readonly Settings cfg;
     readonly List<Trial> trials = [];
     Trial trial;
@@ -45,17 +60,18 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     int runs;
     string? priorPreset;
     bool priorDisabled, changedFinder, priorUnsynced, priorSync, dropSeen, awarded;
-    long next, since, nextInteract, emptySince, checkCombat;
+    long next, since, nextInteract, checkCombat;
     static long Now => Environment.TickCount64;
-    enum Phase { Idle, Waiting, Submitted, Accepted, Fighting, Looting, Leaving }
+    enum Phase { Idle, Waiting, Submitted, Accepted, Fighting, Looting, Leaving, Paused }
     Phase phase;
     bool Running => phase != Phase.Idle;
     HashSet<ulong> Owners => cfg.Owners.TryGetValue(trial.Item, out var ids) ? ids : cfg.Owners[trial.Item] = [];
 
     public Plugin(IDalamudPluginInterface pi, ICommandManager commands, IFramework frame,
         IPartyList party, IPlayerState player, IDutyState duty, ICondition condition, IChatGui chat,
-        IGameGui gui, IObjectTable objects, IDataManager data, IPluginLog log, ISigScanner scanner)
+        IGameGui gui, IObjectTable objects, IDataManager data, IPluginLog log, ISigScanner scanner, ITargetManager targets, IAddonLifecycle lifecycle, IClientState client)
     {
+        this.targets = targets; this.lifecycle = lifecycle; this.client = client;
         this.pi = pi; this.commands = commands; this.frame = frame; this.party = party; this.player = player;
         this.duty = duty; this.condition = condition; this.chat = chat; this.gui = gui; this.objects = objects; this.log = log;
         cfg = pi.GetPluginConfig() as Settings ?? new();
@@ -67,16 +83,19 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         foreach (var (id, item) in Progress.Catalog)
         {
             var row = duties.GetRow(id);
+            territories[id] = row.TerritoryType.RowId;
             var reward = items.GetRow(item);
             var action = reward.ItemAction.Value;
             if (row.AllowUndersized && row.ContentType.RowId == 4 && action.Action.RowId == 1322)
                 trials.Add(new(id, item, action.Data[0], row.Name.ExtractText(), reward.Name.ExtractText()));
         }
         trial = trials.Find(t => t.Duty == cfg.Duty) ?? trials.First();
-        commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Окно фарма Extreme. /mountloop stop — остановить." });
+        commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Фарм Extreme. /mountloop stop — остановить, /mountloop resume — продолжить." });
         pi.UiBuilder.Draw += Draw;
         pi.UiBuilder.OpenMainUi += Show;
         pi.UiBuilder.OpenConfigUi += Show;
+        lifecycle.RegisterListener(AddonEvent.PreSetup, "ContentsFinderConfirm", BeforeConfirm);
+        duty.DutyRecommenced += RestartFight;
         frame.Update += Update;
         duty.DutyCompleted += Cleared;
         chat.LogMessage += OnLog; chat.ChatMessage += OnChat;
@@ -86,6 +105,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     void OnCommand(string _, string args)
     {
         if (args.Trim().Equals("stop", StringComparison.OrdinalIgnoreCase)) Stop("Остановлено.");
+        else if (args.Trim().Equals("resume", StringComparison.OrdinalIgnoreCase)) Resume();
         else open = !open;
     }
     void Save() => pi.SavePluginConfig(cfg);
@@ -114,7 +134,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         priorDisabled = pi.GetIpcSubscriber<bool>("BossMod.Presets.GetForceDisabled").InvokeFunc();
         combat = true;
         if (!commands.ProcessCommand("/bmrai on")) throw new InvalidOperationException("Нет команды /bmrai.");
-        if (!Active()) Rotation(1);
+        rotationAttempts = 0;
+        if (!Active()) { Rotation(1); rotationAttempts++; }
         checkCombat = Now + 4000;
     }
     void Safe(System.Action action)
@@ -175,20 +196,30 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             if (Progress.Complete(team, Owners)) { status = "Маунт уже есть у всех."; return; }
             module = Module();
             if (Active()) { status = "Перед стартом выключите RSR. Плагин включит Auto в бою."; return; }
-            leader = IsLeader(); runs = 0; uncertain = false;
+            leader = IsLeader(); runs = queueFailures = 0; uncertain = victory = false;
+            self = player.ContentId;
             Wait();
         }
         catch (Exception ex) { Fail(ex); }
     }
-    void Wait() => Set(Phase.Waiting, leader ? "Подготовка к регистрации…" : "Ожидаю приглашения лидера…");
+    void Wait()
+    {
+        cycle = new();
+        blockedSince = departedSince = mismatchedSince = null;
+        trialTerritory = territories[trial.Duty];
+        sawLoot = manualClear = uncertain = dropSeen = awarded = victory = false;
+        Set(Phase.Waiting, leader ? "Подготовка к регистрации…" : "Ожидаю приглашения лидера…");
+    }
     bool Bound => condition[ConditionFlag.BoundByDuty] || condition[ConditionFlag.BoundByDuty56] || condition[ConditionFlag.BoundByDuty95];
     void Fail(Exception ex)
     {
         log.Error(ex, "MountLoop");
-        Stop("Ошибка. Проверьте /xllog и доступность IPC. " + ex.Message);
+        if (Running) Pause("Ошибка. Проверьте /xllog. " + ex.Message); else status = ex.Message;
     }
     public void Dispose()
     {
+        lifecycle.UnregisterListener(AddonEvent.PreSetup, "ContentsFinderConfirm", BeforeConfirm);
+        duty.DutyRecommenced -= RestartFight;
         frame.Update -= Update;
         duty.DutyCompleted -= Cleared;
         chat.LogMessage -= OnLog; chat.ChatMessage -= OnChat;
@@ -199,6 +230,3 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         Disengage(); HaltWalk(); RestoreFinder();
     }
 }
-
-
-
