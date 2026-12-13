@@ -14,6 +14,8 @@ https://raw.githubusercontent.com/EvgenA12/MountLoop/main/pluginmaster.json
 
 ## Ручная установка из latest.zip
 
+Последняя сборка доступна в [latest.zip](latest.zip). Архивы отдельных версий находятся в [releases/](releases/).
+
 1. Распакуйте архив в постоянную папку. Оставьте MountLoop.dll и MountLoop.json рядом.
 2. В настройках Dalamud откройте Experimental → Dev Plugin Locations. Добавьте полный путь к MountLoop.dll и сохраните настройки.
 3. Откройте /xlplugins → Dev Tools → Installed Dev Plugins и включите MountLoop.
