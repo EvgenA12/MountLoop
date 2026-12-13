@@ -1,0 +1,21 @@
+[
+  {
+    "Author": "MountLoop",
+    "Name": "MountLoop",
+    "InternalName": "MountLoop",
+    "AssemblyVersion": "0.1.0.0",
+    "Description": "/mountloop — выбор испытания, состав группы и запуск. Требуются Boss Mod Reborn и Rotation Solver Reborn.",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "Punchline": "Повторные заходы на Extreme для сбора маунтов.",
+    "AcceptsFeedback": true,
+    "RepoUrl": "https://github.com/EvgenA12/MountLoop",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/latest.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/latest.zip"
+  }
+]
+
