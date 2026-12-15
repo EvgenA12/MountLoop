@@ -54,7 +54,8 @@ public sealed unsafe partial class Plugin
                     { cfg.OtherLoot = mode; Save(); }
                 ImGui.EndCombo();
             }
-            if (cfg.OtherLoot == Choice.Need) ImGui.TextWrapped("Если Need недоступен, используется Greed.");
+            if (cfg.OtherLoot == Choice.Need) ImGui.TextWrapped("Если Need недоступен, используется Greed. Если доступен только Pass, он выбирается автоматически.");
+            else if (cfg.OtherLoot == Choice.Greed) ImGui.TextWrapped("Если доступен только Pass, он выбирается автоматически.");
             if (ImGui.Checkbox("Авто-Commence с проверкой YesAlready", ref cfg.AutoCommence)) Save();
             if (ImGui.Checkbox("Выбрать босса и включить автоатаку", ref cfg.AutoPull)) Save();
             if ((cfg.AutoNeed || cfg.OtherLoot != Choice.None) && roll == null) ImGui.TextWrapped("Автоброски недоступны. Распределите добычу вручную.");

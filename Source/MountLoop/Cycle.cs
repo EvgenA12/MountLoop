@@ -45,7 +45,9 @@ internal sealed class Cycle
             if (owned) return allowsPass ? Choice.Pass : Choice.None;
             return item == target && allowsNeed && space ? Choice.Need : Choice.None;
         }
-        if (other == Choice.Pass && allowsPass) return Choice.Pass;
+        if (allowsPass && (other == Choice.Pass ||
+            (other is Choice.Need or Choice.Greed && !allowsNeed && !allowsGreed)))
+            return Choice.Pass;
         if (!space) return Choice.None;
         if (other == Choice.Need && allowsNeed) return Choice.Need;
         return (other is Choice.Need or Choice.Greed) && allowsGreed ? Choice.Greed : Choice.None;
