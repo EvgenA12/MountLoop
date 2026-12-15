@@ -57,23 +57,72 @@ public sealed unsafe partial class Plugin
                     ImGui.SameLine();
                     if (ImGui.Button("Продолжить", new Vector2(160, 32))) Resume();
                 }
-                if (phase == Phase.Fighting && Bound &&
-                    ImGui.Button(manualRotation ? "Включить RSR Auto" : "Отключить RSR — играть вручную"))
-                    ToggleRotation();
+                if (phase == Phase.Fighting && Bound) DrawControls();
                 if (phase == Phase.Fighting) ImGui.TextUnformatted(module ? "BMR • модуль активен" : "BMR • нет активного модуля");
                 if (phase == Phase.Looting && ImGui.Button("Сундуки проверены, лут разобран")) manualClear = true;
             }
-            else if (Bound && Loaded("RotationSolver"))
-            {
-                if (ImGui.Button("Включить RSR Auto")) Safe(() => Rotation(1));
-                ImGui.SameLine();
-                if (ImGui.Button("Отключить RSR")) Safe(() => Rotation(0));
-            }
+            else if (Bound) DrawControls();
             else if (ImGui.Button("Запустить", new Vector2(160, 32))) Start();
             ImGui.TextWrapped(status);
             ImGui.Separator();
             ImGui.TextWrapped("Ручной выход не останавливает фарм. Для остановки используйте /mountloop stop. После паузы — /mountloop resume.");
         }
         finally { ImGui.End(); }
+    }
+    long nextControls;
+    bool? rotationOn, movementOn;
+
+    void DrawControls()
+    {
+        if (Now >= nextControls)
+        {
+            nextControls = Now + 350;
+            try { rotationOn = Loaded("RotationSolver") ? Active() : null; }
+            catch { rotationOn = null; }
+            try { movementOn = Loaded("BossModReborn") ? movementStarted && CanMove() : null; }
+            catch { movementOn = null; }
+        }
+
+        var size = new Vector2((ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) / 2, 32);
+        ImGui.BeginDisabled(!rotationOn.HasValue);
+        var toggleRsr = ImGui.Button((rotationOn switch
+        {
+            true => "Отключить RSR",
+            false => "Включить RSR Auto",
+            null => "RSR недоступен"
+        }) + "###rsr", size);
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!movementOn.HasValue);
+        var toggleBmr = ImGui.Button((movementOn switch
+        {
+            true => "Отключить движение BMR",
+            false => "Включить движение BMR",
+            null => "Движение BMR недоступно"
+        }) + "###movement", size);
+        ImGui.EndDisabled();
+        if (!toggleRsr && !toggleBmr) return;
+        nextControls = 0;
+        try
+        {
+            if (toggleRsr)
+            {
+                var wasOn = Active();
+                Rotation(wasOn ? 0 : 1);
+                if (Running)
+                {
+                    cycle.AutoRotation = !wasOn;
+                    rotationAttempts = 0;
+                    checkCombat = Now + 4000;
+                }
+            }
+            if (toggleBmr)
+            {
+                var enable = movementOn == false;
+                SetMovement(enable);
+                if (Running) cycle.AutoMovement = enable;
+            }
+        }
+        catch (Exception ex) { status = "Не удалось переключить режим. " + ex.Message; }
     }
 }

@@ -19,6 +19,7 @@ internal sealed class Cycle
         return catalog.Find(t => t.Duty == id);
     }
 
+    internal bool AutoMovement = true, AutoRotation = true;
     internal bool Pulled, Commenced;
     internal bool Targeted { get; set; }
     internal bool InBattle { get; set; }

@@ -64,8 +64,14 @@ public sealed unsafe partial class Plugin
         catch (Exception ex) { Fail(ex); }
     }
 
+    long nextRestore;
     void Update(IFramework _)
     {
+        if (!Running && (movementStarted || previousMovement.HasValue) && !Bound && Now >= nextRestore)
+        {
+            nextRestore = Now + 2000;
+            Disengage();
+        }
         if (!Running || phase == Phase.Paused || Now < next) return;
         next = Now + 350;
         try { Tick(); } catch (Exception ex) { Fail(ex); }

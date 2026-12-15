@@ -34,7 +34,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     readonly ICommandManager commands;
     readonly IFramework frame;
     readonly IDataManager gameData;
-    bool manualRotation, checkingRotation;
+    bool checkingRotation, movementStarted;
     readonly IPartyList party;
     readonly IPlayerState player;
     readonly IDutyState duty;
@@ -131,16 +131,58 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     bool Active() => pi.GetIpcSubscriber<bool>("RotationSolverReborn.AutorotationActive").InvokeFunc();
     void Rotation(int mode) => pi.GetIpcSubscriber<int, object>("RotationSolverReborn.ChangeOperatingMode").InvokeAction(mode);
 
-    void ToggleRotation()
+    bool? previousMovement;
+    bool MovementAllowed()
     {
-        try
+        var values = pi.GetIpcSubscriber<List<string>, bool, List<string>>("BossMod.Configuration")
+            .InvokeFunc(["AIConfig", "ForbidMovement"], false);
+        if (values.Count == 1 && bool.TryParse(values[0], out var forbidden)) return !forbidden;
+        throw new InvalidOperationException("BMR не вернул состояние движения.");
+    }
+
+    void AllowMovement(bool allow)
+    {
+        pi.GetIpcSubscriber<List<string>, bool, List<string>>("BossMod.Configuration")
+            .InvokeFunc(["AIConfig", "ForbidMovement", (!allow).ToString()], false);
+        if (MovementAllowed() != allow) throw new InvalidOperationException("BMR не изменил режим движения.");
+    }
+
+    void RestoreMovement()
+    {
+        if (previousMovement is not bool allowed) return;
+        AllowMovement(allowed);
+        previousMovement = null;
+    }
+
+    bool CanMove()
+    {
+        try { return MovementAllowed(); }
+        catch (Exception ex)
         {
-            Rotation(manualRotation ? 1 : 0);
-            manualRotation = !manualRotation;
-            rotationAttempts = 0;
-            checkCombat = Now + 4000;
+            log.Debug(ex, "BMR movement setting unavailable, using /bmrai");
+            return true;
         }
-        catch (Exception ex) { Fail(ex); }
+    }
+
+    void SetMovement(bool enabled)
+    {
+        if (enabled)
+        {
+            if (!CanMove())
+            {
+                previousMovement ??= false;
+                AllowMovement(true);
+            }
+            if (!commands.ProcessCommand("/bmrai on")) throw new InvalidOperationException("Нет команды /bmrai.");
+            movementStarted = true;
+        }
+        else
+        {
+            if (!commands.ProcessCommand("/bmrai off")) throw new InvalidOperationException("Нет команды /bmrai.");
+            movementStarted = false;
+            RestoreMovement();
+        }
+        nextControls = 0;
     }
 
     void Engage()
@@ -149,9 +191,9 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         priorPreset = pi.GetIpcSubscriber<string>("BossMod.Presets.GetActive").InvokeFunc();
         priorDisabled = pi.GetIpcSubscriber<bool>("BossMod.Presets.GetForceDisabled").InvokeFunc();
         combat = true;
-        if (!commands.ProcessCommand("/bmrai on")) throw new InvalidOperationException("Нет команды /bmrai.");
+        if (cycle.AutoMovement) SetMovement(true);
         rotationAttempts = 0;
-        if (!manualRotation && !Active()) { Rotation(1); rotationAttempts++; }
+        if (cycle.AutoRotation && !Active()) { Rotation(1); rotationAttempts++; }
         checkCombat = Now + 4000;
     }
     void Safe(System.Action action)
@@ -160,10 +202,11 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     }
     void Disengage()
     {
+        if (movementStarted) Safe(() => SetMovement(false));
+        else Safe(RestoreMovement);
         if (!combat) return;
         combat = false;
         Safe(() => Rotation(0));
-        Safe(() => commands.ProcessCommand("/bmrai off"));
         if (priorDisabled) Safe(() => pi.GetIpcSubscriber<bool>("BossMod.Presets.SetForceDisabled").InvokeFunc());
         else if (!string.IsNullOrEmpty(priorPreset))
             Safe(() => pi.GetIpcSubscriber<string, bool>("BossMod.Presets.SetActive").InvokeFunc(priorPreset));
@@ -214,6 +257,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             if (leader && Progress.Complete(team, Owners)) { status = "Маунт уже есть у всех."; return; }
             module = Module();
             if (!commands.ProcessCommand("/bmrai off")) { status = "Не удалось отключить AI BMR."; return; }
+            movementStarted = false;
+            RestoreMovement();
             Rotation(0);
             checkingRotation = true;
             runs = queueFailures = 0; uncertain = victory = false;
@@ -224,7 +269,6 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     }
     void Wait()
     {
-        manualRotation = false;
         cycle = new();
         blockedSince = departedSince = mismatchedSince = null;
         trialTerritory = territories[trial.Duty];
