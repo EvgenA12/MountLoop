@@ -247,7 +247,13 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     Trial? CurrentTrial() => trials.Find(t => t.Duty == duty.ContentFinderCondition.RowId);
     bool GearRun => cfg.OtherLoot is Choice.Need or Choice.Greed;
 
-    void Start(bool inside = false)
+    bool AtCommence()
+    {
+        var finder = ContentsFinder.Instance();
+        return finder != null && finder->QueueInfo.QueueState is QueueState.Ready or QueueState.Accepted;
+    }
+
+    void Start(bool inside = false, bool invite = false)
     {
         if (Running) return;
         try
@@ -256,11 +262,35 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             if (team.Length == 0 || party.IsAlliance || team.Any(m => m.Id == 0) ||
                 team.Select(m => m.Id).Distinct().Count() != team.Length || !team.Any(m => m.Id == player.ContentId))
             { status = "Дождитесь загрузки обычной группы."; return; }
-            if (inside != Bound || (!inside && (condition[ConditionFlag.InDutyQueue] || ContentsFinder.Instance()->QueueInfo.QueueState != QueueState.None)))
-            { status = "Начните вне задания и очереди."; return; }
+            var finder = ContentsFinder.Instance();
+            if (inside != Bound || (!inside && finder == null)) { status = "Дождитесь загрузки Duty Finder."; return; }
+            if (invite && (!AtCommence() || !ValidInvite(finder)))
+            { status = "Нужно действующее приглашение в Unrestricted Party без синхронизации и с обычным лутом."; return; }
+            if (!inside && !invite && (condition[ConditionFlag.InDutyQueue] || finder->QueueInfo.QueueState != QueueState.None))
+            { status = "Дождитесь приглашения Commence."; return; }
             if (!Loaded("BossModReborn") || !Loaded("RotationSolver") || Loaded("BossMod"))
             { status = "Нужны BossModReborn и RotationSolver. Отключите обычный BossMod."; return; }
             leader = IsLeader();
+            if (invite)
+            {
+                var id = finder->QueueInfo.PoppedQueueEntry.Id;
+                var selected = trials.Find(t => t.Duty == id);
+                if (selected == null) { status = "Испытание не поддерживается."; return; }
+                module = Module();
+                FollowTrial(selected, remember: !leader);
+                currentOnly = true;
+                self = player.ContentId;
+                runs = queueFailures = 0;
+                checkingRotation = false;
+                Wait();
+                cycle.ConfirmedDuty = selected.Duty;
+                cycle.Owner = ConfirmOwner();
+                cycle.ReadySince = Now;
+                cycle.Commenced = finder->QueueInfo.QueueState == QueueState.Accepted;
+                next = nextInteract = 0;
+                Set(cycle.Commenced ? Phase.Accepted : Phase.Submitted, "Включено для текущего приглашения.");
+                return;
+            }
             if (inside)
             {
                 var actual = CurrentTrial();

@@ -100,6 +100,12 @@ public sealed unsafe partial class Plugin
                 ImGui.TextUnformatted(actual == null ? "Duty не поддерживается или загружается" : "Только текущий Duty");
                 DrawControls();
             }
+            else if (AtCommence())
+            {
+                if (ImGui.Button("Включить", new Vector2(160, 32))) Start(invite: true);
+                ImGui.SameLine();
+                ImGui.TextUnformatted("Commence • только текущий заход");
+            }
             else if (ImGui.Button("Запустить", new Vector2(160, 32))) Start();
             ImGui.TextWrapped(status);
             ImGui.Separator();

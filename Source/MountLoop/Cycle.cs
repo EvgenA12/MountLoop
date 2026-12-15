@@ -8,7 +8,22 @@ internal readonly record struct LootKey(uint Chest, uint Index, uint Item);
 
 internal sealed class Cycle
 {
-    internal readonly Dictionary<LootKey, long> Sent = new();
+    readonly Dictionary<LootKey, (long At, Choice Choice)> sentRolls = new();
+    internal int RollCount { get; private set; }
+
+    internal bool ClaimRoll(LootKey key, Choice choice, long now, bool passOnly, out bool expired)
+    {
+        expired = false;
+        if (choice == Choice.None) return false;
+        if (sentRolls.TryGetValue(key, out var last))
+        {
+            expired = now - last.At > 5000;
+            if (!expired || !passOnly || choice != Choice.Pass || last.Choice == Choice.Pass) return false;
+        }
+        sentRolls[key] = (now, choice);
+        RollCount++;
+        return true;
+    }
     internal readonly Dictionary<uint, (long At, int Attempts)> Interactions = new();
     internal readonly HashSet<uint> Opened = new();
     internal uint? ConfirmedDuty;
@@ -45,6 +60,8 @@ internal sealed class Cycle
             if (owned) return allowsPass ? Choice.Pass : Choice.None;
             return item == target && allowsNeed && space ? Choice.Need : Choice.None;
         }
+        // For non-mounts, owned means a unique item already in inventory.
+        if (owned) return allowsPass && other != Choice.None ? Choice.Pass : Choice.None;
         if (allowsPass && (other == Choice.Pass ||
             (other is Choice.Need or Choice.Greed && !allowsNeed && !allowsGreed)))
             return Choice.Pass;

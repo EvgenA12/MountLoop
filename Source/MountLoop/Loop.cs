@@ -75,6 +75,14 @@ public sealed unsafe partial class Plugin
         return false;
     }
 
+    static bool ValidInvite(ContentsFinder* finder)
+    {
+        ref var q = ref finder->QueueInfo;
+        return q.PoppedQueueEntry.ContentType == ContentsType.Regular && q.PoppedQueueEntry.Id != 0 &&
+            q.PoppedContentIsUnrestrictedParty && !q.PoppedContentIsLevelSync && (int)q.PoppedContentLootRule == 0 &&
+            !q.PoppedContentIsMinimalIL && !q.PoppedContentIsExplorerMode && !q.PoppedContentIsSilenceEcho;
+    }
+
     static uint SingleQueuedDuty(ContentsFinder* finder)
     {
         ref var q = ref finder->QueueInfo;
@@ -233,7 +241,7 @@ public sealed unsafe partial class Plugin
             return;
         }
         mismatchedSince = null;
-        if (!GearRun && leader && Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
+        if (!currentOnly && !GearRun && leader && Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
         var finder = ContentsFinder.Instance();
         if (finder == null) { if (elapsed > 30000) Pause("Duty Finder недоступен."); return; }
         ref var q = ref finder->QueueInfo;
@@ -251,9 +259,7 @@ public sealed unsafe partial class Plugin
                 if (Now - cycle.ReadySince > 10000) Pause("Нет данных о приглашении.");
                 return;
             }
-            if (q.PoppedQueueEntry.ContentType != ContentsType.Regular ||
-                !q.PoppedContentIsUnrestrictedParty || q.PoppedContentIsLevelSync || (int)q.PoppedContentLootRule != 0 ||
-                q.PoppedContentIsMinimalIL || q.PoppedContentIsExplorerMode || q.PoppedContentIsSilenceEcho)
+            if (!ValidInvite(finder))
             { Pause("Приглашение не соответствует бою или режиму."); return; }
             var selected = cycle.ResolveTrial(trials, trial, leader, q.PoppedQueueEntry.Id);
             if (selected == null) { Pause("Бой не поддерживается или приглашение изменилось."); return; }
@@ -305,6 +311,7 @@ public sealed unsafe partial class Plugin
         {
             departedSince ??= Now;
             if (Now - departedSince < 15000) return;
+            if (currentOnly) { Stop("Приглашение завершилось без входа."); return; }
             if (++queueFailures >= 3) Pause("Три неудачных входа. Проверьте группу и штрафы.");
             else Wait();
             return;
@@ -388,8 +395,6 @@ public sealed unsafe partial class Plugin
         ref var item = ref loot->Items[slot];
         var key = new LootKey(item.ChestObjectId, item.ChestItemIndex, item.ItemId);
         if (item.RollResult != RollResult.UnAwarded || item.RollState is RollState.Rolled or RollState.Unavailable) return null;
-        if (cycle.Sent.TryGetValue(key, out var at))
-            return Now - at > 5000 ? "Нет подтверждения броска. Проверьте окно добычи." : "Ожидаю подтверждения броска.";
         uint id = item.ItemId % 1000000;
         bool target = id == trial.Item;
         bool owned = target && (Owners.Contains(self) || HaveItem());
@@ -398,6 +403,7 @@ public sealed unsafe partial class Plugin
         {
             var row = gameData.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(id);
             if (row == null) return "Неизвестный предмет. Бросьте вручную.";
+            owned = row.Value.IsUnique && Inventory.Instance()->GetInventoryItemCount(id) > 0;
             if (row.Value.ItemAction.ValueNullable is { } action && action.Action.RowId == 1322)
             {
                 isMount = true;
@@ -414,7 +420,10 @@ public sealed unsafe partial class Plugin
             return "Нужен ручной бросок. Проверьте варианты броска и место в сумке.";
         if (item.ItemId != key.Item || item.ChestObjectId != key.Chest || item.ChestItemIndex != key.Index ||
             item.RollResult != RollResult.UnAwarded) return null;
-        cycle.Sent.Add(key, Now);
+        bool passOnly = !isMount && (owned || item.RollState == RollState.UpToPass);
+        if (!cycle.ClaimRoll(key, choice, Now, passOnly, out var expired))
+            return expired ? "Нет подтверждения броска. Проверьте окно добычи." : "Ожидаю подтверждения броска.";
+        log.Debug($"Loot item={id} state={item.RollState} owned={owned} mount={isMount} choice={choice}");
         var result = choice switch
         {
             Choice.Need => RollResult.Needed,
@@ -444,7 +453,7 @@ public sealed unsafe partial class Plugin
         if (loot == null) { cycle.EmptyFrom = null; return; }
         bool pending = false;
         string? message = null;
-        int sentBefore = cycle.Sent.Count;
+        int sentBefore = cycle.RollCount;
         for (var slot = 0; slot < loot->Items.Length; slot++)
         {
             ref var item = ref loot->Items[slot];
@@ -455,7 +464,7 @@ public sealed unsafe partial class Plugin
             // A local Need/Pass is not a distribution result. Wait for the live entry to clear.
             if (Cycle.Distributed(item.RollResult == RollResult.Awarded, item.Time)) continue;
             pending = true;
-            if (item.ItemCount == 0 || cycle.Sent.Count != sentBefore) continue;
+            if (item.ItemCount == 0 || cycle.RollCount != sentBefore) continue;
             var info = RollOnce(loot, slot);
             if (info != null) message = info;
         }
