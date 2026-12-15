@@ -39,11 +39,19 @@ public sealed unsafe partial class Plugin
     void BeforeConfirm(AddonEvent _, AddonArgs args)
     {
         // Snapshot before YesAlready's PostSetup can consume and disable one-time confirmation.
-        if (phase is not (Phase.Waiting or Phase.Submitted) || cycle.Commenced) return;
+        if (phase is not (Phase.Waiting or Phase.Submitted or Phase.Accepted)) return;
         try
         {
-            var owner = ConfirmOwner();
-            if (owner != CommenceOwner.Local) cycle.Owner = owner;
+            if (cycle.HasInvite && (phase == Phase.Accepted || departedSince.HasValue ||
+                (cycle.ReadySince.HasValue && Now - cycle.ReadySince > 5000)))
+            {
+                cycle.ResetInvite(currentOnly);
+                Set(Phase.Submitted, "Получено новое приглашение.");
+            }
+            departedSince = null;
+            cycle.Owner = ConfirmOwner();
+            log.Information($"Commence window phase={phase} owner={cycle.Owner} auto={cfg.AutoCommence}");
+            next = 0;
         }
         catch (Exception ex) { log.Warning(ex, "Commence check"); cycle.Owner = CommenceOwner.Unknown; }
     }

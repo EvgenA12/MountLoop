@@ -3,11 +3,11 @@
     "Author": "MountLoop",
     "Name": "MountLoop",
     "InternalName": "MountLoop",
-    "AssemblyVersion": "0.2.6.0",
+    "AssemblyVersion": "0.2.7.0",
     "Description": "/mountloop — выбор испытания, состав группы и запуск. Требуются Boss Mod Reborn и Rotation Solver Reborn.",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
-    "Changelog": "Автоматический Pass на дубликаты уникальных предметов в сумке. MountLoop можно включить в окне Commence для текущего захода.",
+    "Changelog": "Таймер очереди начинается с регистрации группы. Исправлена ложная пауза при долгом ожидании лидера. Повторные приглашения проверяются заново.",
     "LoadRequiredState": 0,
     "LoadSync": false,
     "CanUnloadAsync": false,
@@ -15,7 +15,7 @@
     "Punchline": "Повторные заходы на Extreme для сбора маунтов.",
     "AcceptsFeedback": true,
     "RepoUrl": "https://github.com/EvgenA12/MountLoop",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.6.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.6.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.7.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.7.zip"
   }
 ]

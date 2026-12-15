@@ -25,6 +25,7 @@ public sealed unsafe partial class Plugin
     readonly delegate* unmanaged<Loot*, RollResult, uint, void> roll;
     void Pause(string reason)
     {
+        log.Warning($"Pause phase={phase} duty={trial.Duty} owner={cycle.Owner} sent={cycle.Commenced} reason={reason}");
         if (phase != Phase.Paused) beforePause = phase;
         Set(Phase.Paused, reason);
         Disengage(); HaltWalk();
@@ -37,6 +38,23 @@ public sealed unsafe partial class Plugin
         if (phase != Phase.Paused || !player.IsLoaded || player.ContentId != self) return;
         try
         {
+            if (!Bound && AtCommence() && beforePause is (Phase.Waiting or Phase.Submitted or Phase.Accepted))
+            {
+                if (!Progress.Same(team, Members()) || party.IsAlliance || IsLeader() != leader)
+                { status = "Восстановите состав и лидера или запустите фарм заново."; return; }
+                var finder = ContentsFinder.Instance();
+                if (finder == null || !ValidInvite(finder))
+                { status = "Проверьте параметры приглашения."; return; }
+                if (cycle.Commenced && beforePause != Phase.Accepted && finder->QueueInfo.QueueState == QueueState.Ready)
+                { status = "Commence уже отправлен. Подтвердите вручную."; return; }
+                cycle.ResetInvite(currentOnly);
+                cycle.Owner = ConfirmOwner();
+                cycle.ReadySince = Now;
+                blockedSince = departedSince = mismatchedSince = null;
+                next = 0;
+                Set(Phase.Submitted, "Повторно проверяю приглашение.");
+                return;
+            }
             if (Bound)
             {
                 if (duty.ContentFinderCondition.RowId != trial.Duty ||
@@ -205,7 +223,7 @@ public sealed unsafe partial class Plugin
             }
         }
 
-        if (Bound)
+        if (Bound && !(phase is Phase.Waiting or Phase.Submitted && AtCommence() && duty.ContentFinderCondition.RowId == 0))
         {
             var id = duty.ContentFinderCondition.RowId;
             if (id == 0)
@@ -246,8 +264,27 @@ public sealed unsafe partial class Plugin
         if (finder == null) { if (elapsed > 30000) Pause("Duty Finder недоступен."); return; }
         ref var q = ref finder->QueueInfo;
 
+        // The party can wait indefinitely before its leader registers.
+        // InDutyQueue can arrive before QueueState and the list of duties.
+        bool queuePending = q.QueueState is not (QueueState.Ready or QueueState.Accepted) &&
+            (q.QueueState != QueueState.None || condition[ConditionFlag.InDutyQueue]);
+        bool queueTimedOut = cycle.QueueTimedOut(Now, queuePending);
+        if (q.QueueState == QueueState.Queued && cycle.HasInvite)
+        {
+            cycle.ResetInvite(currentOnly);
+            departedSince = null;
+            Set(Phase.Submitted, "Группа снова в очереди. Ожидаю новое приглашение.");
+            return;
+        }
         if (q.QueueState is QueueState.Ready or QueueState.Accepted)
         {
+            if (q.QueueState == QueueState.Ready && (phase == Phase.Accepted || departedSince.HasValue))
+            {
+                cycle.ResetInvite(currentOnly);
+                Set(Phase.Submitted, "Проверяю повторное приглашение.");
+                elapsed = 0;
+            }
+            departedSince = null;
             if (phase == Phase.Accepted)
             {
                 if (elapsed > 60000) Pause("Не удалось подтвердить переход в Duty.");
@@ -259,10 +296,15 @@ public sealed unsafe partial class Plugin
                 if (Now - cycle.ReadySince > 10000) Pause("Нет данных о приглашении.");
                 return;
             }
-            if (!ValidInvite(finder))
-            { Pause("Приглашение не соответствует бою или режиму."); return; }
             var selected = cycle.ResolveTrial(trials, trial, leader, q.PoppedQueueEntry.Id);
-            if (selected == null) { Pause("Бой не поддерживается или приглашение изменилось."); return; }
+            bool valid = ValidInvite(finder);
+            if (cycle.StableMismatch(Now, !valid || selected == null))
+            {
+                log.Warning($"Invite id={q.PoppedQueueEntry.Id} type={q.PoppedQueueEntry.ContentType} unrestricted={q.PoppedContentIsUnrestrictedParty} sync={q.PoppedContentIsLevelSync} loot={q.PoppedContentLootRule} minIL={q.PoppedContentIsMinimalIL} explorer={q.PoppedContentIsExplorerMode} noEcho={q.PoppedContentIsSilenceEcho}");
+                Pause(!valid ? "Проверьте Unrestricted Party, синхронизацию и правила задания." : "Бой не поддерживается или приглашение изменилось.");
+                return;
+            }
+            if (!valid || selected == null) { status = "Уточняю параметры приглашения."; return; }
             if (!leader && cycle.ConfirmedDuty == null)
             {
                 FollowTrial(selected);
@@ -275,9 +317,10 @@ public sealed unsafe partial class Plugin
                 Set(Phase.Accepted, "Вход подтверждён.");
                 return;
             }
-            if (cycle.ReadySince == null && cycle.Owner == CommenceOwner.Local) cycle.Owner = ConfirmOwner();
+            if (cycle.Owner == CommenceOwner.Unknown || (cycle.ReadySince == null && cycle.Owner == CommenceOwner.Local))
+                cycle.Owner = ConfirmOwner();
             cycle.ReadySince ??= Now;
-            if (Now - cycle.ReadySince > 50000) { Pause("Подтверждение не получено. Проверьте очередь."); return; }
+            if (Now - cycle.ReadySince > 50000) { status = "Подтвердите вход вручную или дождитесь следующего приглашения."; return; }
             if (cycle.Commenced) { status = "Commence отправлен. Ожидаю подтверждения."; return; }
             if (!cfg.AutoCommence || cycle.Owner != CommenceOwner.Local)
             {
@@ -287,11 +330,13 @@ public sealed unsafe partial class Plugin
             }
             var addon = gui.GetAddonByName<AddonContentsFinderConfirm>("ContentsFinderConfirm");
             if (addon == null || !addon->IsVisible || !addon->IsFullyLoaded() || addon->CommenceButton == null ||
-                !addon->CommenceButton->IsEnabled || Now - cycle.ReadySince < 1200) return;
+                !addon->CommenceButton->IsEnabled || Now - cycle.ReadySince < 1200)
+            { status = "Ожидаю доступную кнопку Commence."; return; }
             cycle.Owner = ConfirmOwner();
             if (!cycle.ClaimCommence(Now, q.QueueState == QueueState.Ready)) return;
             AtkValue value = default;
             value.SetInt(8);
+            log.Information($"Sending Commence duty={trial.Duty} state={q.QueueState}");
             addon->FireCallback(1, &value, true);
             return;
         }
@@ -319,10 +364,11 @@ public sealed unsafe partial class Plugin
         departedSince = null;
         if (phase is Phase.Accepted or Phase.Submitted || q.QueueState != QueueState.None || condition[ConditionFlag.InDutyQueue])
         {
-            if (elapsed > 180000) Pause("Очередь не завершилась.");
+            if (queueTimedOut) Pause("Очередь не завершилась за 3 минуты после регистрации.");
+            else if (queuePending) status = "Группа зарегистрирована. Ожидаю Commence.";
             return;
         }
-        if (!leader) { if (elapsed > 600000) Pause("Нет заявки лидера."); return; }
+        if (!leader) { status = "Ожидаю приглашения лидера."; return; }
         if (elapsed < 8000) return;
         if (Inventory.Instance()->GetEmptySlotsInBag() == 0) { Pause("Инвентарь заполнен."); return; }
         if (condition[ConditionFlag.InCombat] || condition[ConditionFlag.Occupied] || condition[ConditionFlag.Casting] ||

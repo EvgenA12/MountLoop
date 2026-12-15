@@ -48,6 +48,31 @@ internal sealed class Cycle
     internal long? EmptyFrom;
     internal CommenceOwner Owner;
     internal long? ReadySince;
+    internal long? InvalidSince;
+    long? queueStarted;
+
+    internal bool QueueTimedOut(long now, bool inQueue)
+    {
+        if (!inQueue) { queueStarted = null; return false; }
+        queueStarted ??= now;
+        return now - queueStarted >= 180000;
+    }
+    internal bool HasInvite => ReadySince.HasValue || Commenced || InvalidSince.HasValue;
+
+    internal void ResetInvite(bool keepDuty)
+    {
+        if (!keepDuty) ConfirmedDuty = null;
+        Commenced = false;
+        Owner = CommenceOwner.Local;
+        ReadySince = InvalidSince = queueStarted = null;
+    }
+
+    internal bool StableMismatch(long now, bool invalid)
+    {
+        if (!invalid) { InvalidSince = null; return false; }
+        InvalidSince ??= now;
+        return now - InvalidSince >= 5000;
+    }
 
     internal static Choice Decide(uint target, uint item, bool owned, bool autoMount, Choice other,
         bool allowsNeed, bool allowsPass, bool unrolled, bool sent, bool space,
