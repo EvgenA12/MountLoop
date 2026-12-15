@@ -91,6 +91,15 @@ public sealed unsafe partial class Plugin
         blockedSince = null;
         if (player.ContentId != self) { Pause("Сменился персонаж."); return; }
         var elapsed = Now - since;
+        if (checkingRotation)
+        {
+            if (Active())
+            {
+                if (elapsed >= 3000) Pause("RSR остался включён. Проверьте режим RSR.");
+                return;
+            }
+            checkingRotation = false;
+        }
         if (phase is Phase.Fighting or Phase.Looting or Phase.Leaving)
         {
             if (!Bound)
@@ -310,16 +319,30 @@ public sealed unsafe partial class Plugin
             return Now - at > 5000 ? "Нет подтверждения броска. Проверьте окно добычи." : "Ожидаю подтверждения броска.";
         bool target = item.ItemId == trial.Item;
         bool owned = target && (Owners.Contains(self) || HaveItem());
+        bool isMount = target;
+        if (!target && cfg.AutoGreed)
+        {
+            var row = gameData.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(item.ItemId % 1000000);
+            isMount = row == null || row.Value.ItemAction.ValueNullable?.Action.RowId == 1322;
+        }
         var choice = Cycle.Decide(trial.Item, item.ItemId, owned, cfg.AutoNeed, cfg.AutoPass,
             item.RollState == RollState.UpToNeed && item.LootMode == LootMode.Normal,
             item.RollState is RollState.UpToNeed or RollState.UpToGreed or RollState.UpToPass,
-            item.RollResult == RollResult.UnAwarded, false, !target || Inventory.Instance()->GetEmptySlotsInBag() > 0);
+            item.RollResult == RollResult.UnAwarded, false, Inventory.Instance()->GetEmptySlotsInBag() > 0,
+            cfg.AutoGreed, item.RollState is RollState.UpToNeed or RollState.UpToGreed, isMount);
         if (choice == Choice.None || roll == null || slot >= 16)
-            return "Нужен ручной бросок. Проверьте доступность Need и место в сумке.";
+            return "Нужен ручной бросок. Проверьте варианты броска и место в сумке.";
         if (item.ItemId != key.Item || item.ChestObjectId != key.Chest || item.ChestItemIndex != key.Index ||
             item.RollResult != RollResult.UnAwarded) return null;
         cycle.Sent.Add(key, Now);
-        roll(loot, choice == Choice.Need ? RollResult.Needed : RollResult.Passed, (uint)slot);
+        var result = choice switch
+        {
+            Choice.Need => RollResult.Needed,
+            Choice.Greed => RollResult.Greeded,
+            _ => RollResult.Passed
+        };
+        roll(loot, result, (uint)slot);
+        if (choice == Choice.Greed) return "Отправлен Greed.";
         return choice == Choice.Need ? "Отправлен Need на " + trial.Reward : "Отправлен Pass.";
     }
 

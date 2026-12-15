@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace MountLoop;
 
-internal enum Choice { None, Need, Pass }
+internal enum Choice { None, Need, Pass, Greed }
 internal enum CommenceOwner { Local, YesAlready, Unknown }
 internal readonly record struct LootKey(uint Chest, uint Index, uint Item);
 
@@ -34,9 +34,12 @@ internal sealed class Cycle
     internal long? ReadySince;
 
     internal static Choice Decide(uint target, uint item, bool owned, bool need, bool pass,
-        bool allowsNeed, bool allowsPass, bool unrolled, bool sent, bool space)
+        bool allowsNeed, bool allowsPass, bool unrolled, bool sent, bool space,
+        bool greed = false, bool allowsGreed = false, bool isMount = false)
     {
         if (!unrolled || sent || item is 0 or uint.MaxValue || target == 0) return Choice.None;
+        if (target != item && greed && !isMount && allowsGreed)
+            return space ? Choice.Greed : Choice.None;
         if (target != item || owned) return pass && allowsPass ? Choice.Pass : Choice.None;
         return Progress.CanNeed(target, item, need, owned, allowsNeed, unrolled, sent, space) ? Choice.Need : Choice.None;
     }

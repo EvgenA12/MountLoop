@@ -21,6 +21,7 @@ public sealed class Settings : IPluginConfiguration
     public Dictionary<uint, HashSet<ulong>> Owners = new();
     public bool Walk;
     public bool AutoNeed = true;
+    public bool AutoGreed;
     public bool AutoPass = true;
     public bool AutoPull = true;
     public bool AutoCommence = true;
@@ -32,6 +33,8 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     readonly IDalamudPluginInterface pi;
     readonly ICommandManager commands;
     readonly IFramework frame;
+    readonly IDataManager gameData;
+    bool manualRotation, checkingRotation;
     readonly IPartyList party;
     readonly IPlayerState player;
     readonly IDutyState duty;
@@ -71,6 +74,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         IPartyList party, IPlayerState player, IDutyState duty, ICondition condition, IChatGui chat,
         IGameGui gui, IObjectTable objects, IDataManager data, IPluginLog log, ISigScanner scanner, ITargetManager targets, IAddonLifecycle lifecycle, IClientState client)
     {
+        gameData = data;
         this.targets = targets; this.lifecycle = lifecycle; this.client = client;
         this.pi = pi; this.commands = commands; this.frame = frame; this.party = party; this.player = player;
         this.duty = duty; this.condition = condition; this.chat = chat; this.gui = gui; this.objects = objects; this.log = log;
@@ -127,6 +131,18 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     bool Active() => pi.GetIpcSubscriber<bool>("RotationSolverReborn.AutorotationActive").InvokeFunc();
     void Rotation(int mode) => pi.GetIpcSubscriber<int, object>("RotationSolverReborn.ChangeOperatingMode").InvokeAction(mode);
 
+    void ToggleRotation()
+    {
+        try
+        {
+            Rotation(manualRotation ? 1 : 0);
+            manualRotation = !manualRotation;
+            rotationAttempts = 0;
+            checkCombat = Now + 4000;
+        }
+        catch (Exception ex) { Fail(ex); }
+    }
+
     void Engage()
     {
         module = Module();
@@ -135,7 +151,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         combat = true;
         if (!commands.ProcessCommand("/bmrai on")) throw new InvalidOperationException("Нет команды /bmrai.");
         rotationAttempts = 0;
-        if (!Active()) { Rotation(1); rotationAttempts++; }
+        if (!manualRotation && !Active()) { Rotation(1); rotationAttempts++; }
         checkCombat = Now + 4000;
     }
     void Safe(System.Action action)
@@ -197,7 +213,9 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             if (leader) SyncSelf();
             if (leader && Progress.Complete(team, Owners)) { status = "Маунт уже есть у всех."; return; }
             module = Module();
-            if (Active()) { status = "Перед стартом выключите RSR. Плагин включит Auto в бою."; return; }
+            if (!commands.ProcessCommand("/bmrai off")) { status = "Не удалось отключить AI BMR."; return; }
+            Rotation(0);
+            checkingRotation = true;
             runs = queueFailures = 0; uncertain = victory = false;
             self = player.ContentId;
             Wait();
@@ -206,6 +224,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     }
     void Wait()
     {
+        manualRotation = false;
         cycle = new();
         blockedSince = departedSince = mismatchedSince = null;
         trialTerritory = territories[trial.Duty];

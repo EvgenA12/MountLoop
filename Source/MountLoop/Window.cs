@@ -32,9 +32,10 @@ public sealed unsafe partial class Plugin
             ImGui.EndDisabled();
             if (ImGui.Checkbox("Авто-Need только на выбранного маунта", ref cfg.AutoNeed)) Save();
             if (ImGui.Checkbox("Pass на остальной лут и уже полученного маунта", ref cfg.AutoPass)) Save();
+            if (ImGui.Checkbox("Авто-Greed кроме маунтов (приоритет над Pass)", ref cfg.AutoGreed)) Save();
             if (ImGui.Checkbox("Авто-Commence с проверкой YesAlready", ref cfg.AutoCommence)) Save();
             if (ImGui.Checkbox("Выбрать босса и включить автоатаку", ref cfg.AutoPull)) Save();
-            if ((cfg.AutoNeed || cfg.AutoPass) && roll == null) ImGui.TextWrapped("Автоброски недоступны. Распределите добычу вручную.");
+            if ((cfg.AutoNeed || cfg.AutoPass || cfg.AutoGreed) && roll == null) ImGui.TextWrapped("Автоброски недоступны. Распределите добычу вручную.");
             ImGui.Separator();
             var roster = Running ? team : Members();
             ImGui.TextUnformatted($"Получили   {roster.Count(m => Owners.Contains(m.Id))} / {roster.Length}     •     Побед   {runs}");
@@ -56,8 +57,17 @@ public sealed unsafe partial class Plugin
                     ImGui.SameLine();
                     if (ImGui.Button("Продолжить", new Vector2(160, 32))) Resume();
                 }
+                if (phase == Phase.Fighting && Bound &&
+                    ImGui.Button(manualRotation ? "Включить RSR Auto" : "Отключить RSR — играть вручную"))
+                    ToggleRotation();
                 if (phase == Phase.Fighting) ImGui.TextUnformatted(module ? "BMR • модуль активен" : "BMR • нет активного модуля");
                 if (phase == Phase.Looting && ImGui.Button("Сундуки проверены, лут разобран")) manualClear = true;
+            }
+            else if (Bound && Loaded("RotationSolver"))
+            {
+                if (ImGui.Button("Включить RSR Auto")) Safe(() => Rotation(1));
+                ImGui.SameLine();
+                if (ImGui.Button("Отключить RSR")) Safe(() => Rotation(0));
             }
             else if (ImGui.Button("Запустить", new Vector2(160, 32))) Start();
             ImGui.TextWrapped(status);

@@ -65,7 +65,7 @@ public sealed unsafe partial class Plugin
         if (Now >= checkCombat)
         {
             module = Module();
-            if (!Active())
+            if (!manualRotation && !Active())
             {
                 if (rotationAttempts >= 3) { Pause("RSR не активирован. Проверьте ротацию."); return; }
                 Rotation(1); rotationAttempts++;

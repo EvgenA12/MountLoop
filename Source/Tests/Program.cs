@@ -78,4 +78,16 @@ Test(!Cycle.StableExit(false, 100, ref outside));
 Test(!Cycle.StableExit(true, 1500, ref outside) && outside == null);
 Test(!Cycle.StableExit(false, 3000, ref outside));
 Test(Cycle.StableExit(false, 5000, ref outside));
+Choice Greed(uint item, bool mount = false, bool owned = false, bool allowed = true,
+    bool pass = true, bool space = true, bool sent = false) =>
+    Cycle.Decide(7844, item, owned, true, pass, true, true, true, sent, space, true, allowed, mount);
+Test(Greed(9845) == Choice.Greed);
+Test(Greed(9845, pass:false) == Choice.Greed);
+Test(Greed(9845, mount:true) == Choice.Pass);
+Test(Greed(9845, mount:true, pass:false) == Choice.None);
+Test(Greed(7844) == Choice.Need);
+Test(Greed(7844, owned:true) == Choice.Pass);
+Test(Greed(9845, allowed:false) == Choice.Pass);
+Test(Greed(9845, space:false) == Choice.None);
+Test(Greed(9845, sent:true) == Choice.None);
 Console.WriteLine($"{count} checks passed");
