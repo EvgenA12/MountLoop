@@ -21,6 +21,8 @@ public sealed class Settings : IPluginConfiguration
     public Dictionary<uint, HashSet<ulong>> Owners = new();
     public bool Walk;
     public bool AutoNeed = true;
+    public Choice? OtherLoot;
+    // Read the old switches when upgrading an existing profile.
     public bool AutoGreed;
     public bool AutoPass = true;
     public bool AutoPull = true;
@@ -58,7 +60,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     readonly List<Trial> trials = [];
     Trial trial;
     Member[] team = [];
-    string status = "Выберите бой и отметьте тех, у кого уже есть маунт.";
+    string status = "Свой маунт проверяется автоматически. Отметьте остальных владельцев.";
     bool open, leader, combat, moving, sawLoot, manualClear, module, uncertain;
     int runs;
     string? priorPreset;
@@ -68,7 +70,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     enum Phase { Idle, Waiting, Submitted, Accepted, Fighting, Looting, Leaving, Paused }
     Phase phase;
     bool Running => phase != Phase.Idle;
-    HashSet<ulong> Owners => cfg.Owners.TryGetValue(trial.Item, out var ids) ? ids : cfg.Owners[trial.Item] = [];
+    HashSet<ulong> Owners => Progress.OwnersFor(cfg.Owners, trial);
 
     public Plugin(IDalamudPluginInterface pi, ICommandManager commands, IFramework frame,
         IPartyList party, IPlayerState player, IDutyState duty, ICondition condition, IChatGui chat,
@@ -79,6 +81,7 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
         this.pi = pi; this.commands = commands; this.frame = frame; this.party = party; this.player = player;
         this.duty = duty; this.condition = condition; this.chat = chat; this.gui = gui; this.objects = objects; this.log = log;
         cfg = pi.GetPluginConfig() as Settings ?? new();
+        cfg.OtherLoot ??= cfg.AutoGreed ? Choice.Greed : cfg.AutoPass ? Choice.Pass : Choice.None;
         if (scanner.TryScanText(NeedSignature, out var address))
             roll = (delegate* unmanaged<Loot*, RollResult, uint, void>)address;
         else log.Warning("Auto-Need unavailable. Roll manually.");
@@ -122,9 +125,10 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     bool IsLeader() => party.Length == 0 || party[(int)party.PartyLeaderIndex]?.ContentId == player.ContentId;
     bool HaveItem() => player.IsLoaded && (PlayerState.Instance()->IsMountUnlocked(trial.Mount)
         || Inventory.Instance()->GetInventoryItemCount(trial.Item) > 0);
-    void SyncSelf()
+    void SyncSelf(bool refresh = false)
     {
-        if (HaveItem() && Owners.Add(player.ContentId)) Save();
+        if (!player.IsLoaded || player.ContentId == 0 || PlayerState.Instance() == null || Inventory.Instance() == null) return;
+        if (Progress.SyncOwner(Owners, player.ContentId, HaveItem(), refresh)) Save();
     }
     bool Loaded(string name) => pi.InstalledPlugins.Any(p => p.InternalName == name && p.IsLoaded);
     bool Module() => pi.GetIpcSubscriber<bool>("BossMod.HasActiveModule").InvokeFunc();
@@ -234,12 +238,16 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
     }
     void Stop(string reason)
     {
-        if (Running && !leader) trial = trials.Find(t => t.Duty == cfg.Duty) ?? trials.First();
+        if (Running && currentOnly && leader) trial = trials.Find(t => t.Duty == cfg.Duty) ?? trials.First();
         Set(Phase.Idle, reason);
         Disengage(); HaltWalk(); RestoreFinder();
         chat.Print("[MountLoop] " + status);
     }
-    void Start()
+    bool currentOnly;
+    Trial? CurrentTrial() => trials.Find(t => t.Duty == duty.ContentFinderCondition.RowId);
+    bool GearRun => cfg.OtherLoot is Choice.Need or Choice.Greed;
+
+    void Start(bool inside = false)
     {
         if (Running) return;
         try
@@ -248,14 +256,34 @@ public sealed unsafe partial class Plugin : IDalamudPlugin
             if (team.Length == 0 || party.IsAlliance || team.Any(m => m.Id == 0) ||
                 team.Select(m => m.Id).Distinct().Count() != team.Length || !team.Any(m => m.Id == player.ContentId))
             { status = "Дождитесь загрузки обычной группы."; return; }
-            if (Bound || condition[ConditionFlag.InDutyQueue] || ContentsFinder.Instance()->QueueInfo.QueueState != QueueState.None)
+            if (inside != Bound || (!inside && (condition[ConditionFlag.InDutyQueue] || ContentsFinder.Instance()->QueueInfo.QueueState != QueueState.None)))
             { status = "Начните вне задания и очереди."; return; }
             if (!Loaded("BossModReborn") || !Loaded("RotationSolver") || Loaded("BossMod"))
             { status = "Нужны BossModReborn и RotationSolver. Отключите обычный BossMod."; return; }
             leader = IsLeader();
-            if (leader) SyncSelf();
-            if (leader && Progress.Complete(team, Owners)) { status = "Маунт уже есть у всех."; return; }
+            if (inside)
+            {
+                var actual = CurrentTrial();
+                if (actual == null) { status = "Текущее испытание не поддерживается или ещё загружается."; return; }
+                FollowTrial(actual, remember: !leader);
+            }
+            else if (leader) SyncSelf(refresh: true);
+            if (!inside && !GearRun && leader && Progress.Complete(team, Owners)) { status = "Маунт уже есть у всех."; return; }
             module = Module();
+            currentOnly = inside;
+            if (inside)
+            {
+                self = player.ContentId;
+                runs = queueFailures = 0;
+                checkingRotation = false;
+                Wait();
+                cycle.ConfirmedDuty = trial.Duty;
+                next = nextInteract = 0;
+                victory = clearedDuty == trial.Duty || PendingLoot();
+                if (victory) Disengage();
+                Set(victory ? Phase.Looting : Phase.Fighting, "Включено для текущего Duty.");
+                return;
+            }
             if (!commands.ProcessCommand("/bmrai off")) { status = "Не удалось отключить AI BMR."; return; }
             movementStarted = false;
             RestoreMovement();

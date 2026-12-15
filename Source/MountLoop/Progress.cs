@@ -17,6 +17,12 @@ internal static class Progress
         (791,36001),(803,36000),(846,36912),(871,38464),(924,39492),(950,40391),(965,41493)
     ];
 
+    internal static HashSet<ulong> OwnersFor(Dictionary<uint, HashSet<ulong>> saved, Trial selected) =>
+        saved.TryGetValue(selected.Item, out var owners) ? owners : saved[selected.Item] = [];
+
+    internal static bool SyncOwner(HashSet<ulong> owners, ulong self, bool hasMount, bool refresh) =>
+        self != 0 && (hasMount ? owners.Add(self) : refresh && owners.Remove(self));
+
     internal static bool Complete(Member[] party, HashSet<ulong> owners) =>
         party.Length > 0 && party.All(m => m.Id != 0 && owners.Contains(m.Id));
 

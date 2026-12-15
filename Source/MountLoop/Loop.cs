@@ -52,6 +52,7 @@ public sealed unsafe partial class Plugin
             }
             else
             {
+                if (currentOnly) { Stop("Текущий Duty завершён."); return; }
                 if (condition[ConditionFlag.InDutyQueue] || ContentsFinder.Instance()->QueueInfo.QueueState != QueueState.None)
                 { status = "Дождитесь окончания текущей очереди."; return; }
                 if (!Progress.Same(team, Members()) || party.IsAlliance || IsLeader() != leader)
@@ -64,24 +65,90 @@ public sealed unsafe partial class Plugin
         catch (Exception ex) { Fail(ex); }
     }
 
-    long nextRestore;
+    uint clearedDuty;
+    static bool PendingLoot()
+    {
+        var loot = Loot.Instance();
+        if (loot != null)
+            foreach (var entry in loot->Items)
+                if (entry.ItemId is not (0 or uint.MaxValue) && entry.RollResult == RollResult.UnAwarded) return true;
+        return false;
+    }
+
+    static uint SingleQueuedDuty(ContentsFinder* finder)
+    {
+        ref var q = ref finder->QueueInfo;
+        uint queued = 0;
+        foreach (var entry in q.QueuedEntries)
+        {
+            if (entry.ContentType == ContentsType.None || entry.Id == 0) continue;
+            if (entry.ContentType != ContentsType.Regular || queued != 0) { queued = 0; break; }
+            queued = entry.Id;
+        }
+        return queued;
+    }
+
+    long nextRestore, nextObservation;
     void Update(IFramework _)
     {
+        if (clearedDuty != 0 && !Bound) clearedDuty = 0;
         if (!Running && (movementStarted || previousMovement.HasValue) && !Bound && Now >= nextRestore)
         {
             nextRestore = Now + 2000;
             Disengage();
         }
-        if (!Running || phase == Phase.Paused || Now < next) return;
+        if (!Running)
+        {
+            if (Now < nextObservation) return;
+            nextObservation = Now + 350;
+            try { ObserveLeader(); }
+            catch (Exception ex) { nextObservation = Now + 5000; log.Warning(ex, "Reading party duty"); }
+            return;
+        }
+        if (phase == Phase.Paused || Now < next) return;
         next = Now + 350;
         try { Tick(); } catch (Exception ex) { Fail(ex); }
     }
 
-    void FollowTrial(Trial selected)
+    uint observedDuty;
+    ulong observedPlayer;
+
+    void ObserveLeader()
+    {
+        if (!player.IsLoaded || player.ContentId == 0 || party.Length < 2 || party.IsAlliance ||
+            condition[ConditionFlag.BetweenAreas] || condition[ConditionFlag.BetweenAreas51]) return;
+        var index = (int)party.PartyLeaderIndex;
+        if (index < 0 || index >= party.Length || party[index] is not { } owner ||
+            owner.ContentId == 0 || owner.ContentId == player.ContentId) return;
+        uint id = 0;
+        if (Bound) id = duty.ContentFinderCondition.RowId;
+        else
+        {
+            var finder = ContentsFinder.Instance();
+            if (finder == null) return;
+            ref var q = ref finder->QueueInfo;
+            if (q.QueueState == QueueState.Queued) id = SingleQueuedDuty(finder);
+            else if (q.QueueState is QueueState.Ready or QueueState.Accepted &&
+                q.PoppedQueueEntry.ContentType == ContentsType.Regular) id = q.PoppedQueueEntry.Id;
+        }
+        if (id == 0) { observedDuty = 0; return; }
+        if (id == observedDuty && observedPlayer == player.ContentId && trial.Duty == id && cfg.Duty == id) return;
+        if (trials.Find(t => t.Duty == id) is not { } selected) return;
+        FollowTrial(selected);
+        observedDuty = id;
+        observedPlayer = player.ContentId;
+    }
+
+    void FollowTrial(Trial selected, bool remember = true)
     {
         trial = selected;
         trialTerritory = territories[trial.Duty];
-        SyncSelf();
+        if (remember && cfg.Duty != selected.Duty)
+        {
+            cfg.Duty = selected.Duty;
+            Save();
+        }
+        SyncSelf(refresh: true);
     }
 
     void Tick()
@@ -114,6 +181,7 @@ public sealed unsafe partial class Plugin
                 Disengage(); HaltWalk();
                 if (!Owners.Contains(self) && HaveItem()) awarded = true;
                 SyncSelf();
+                if (currentOnly) { Stop("Текущий Duty завершён."); return; }
                 if (Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
                 if (victory && (dropSeen || uncertain) && !awarded && !manualClear)
                 { Pause("Сверьте отметки получения маунта и нажмите «Продолжить»."); return; }
@@ -139,6 +207,9 @@ public sealed unsafe partial class Plugin
                 return;
             }
             mismatchedSince = null;
+            if (!leader && phase is (Phase.Waiting or Phase.Submitted) && cycle.ConfirmedDuty == null &&
+                cycle.ResolveTrial(trials, trial, false, id) is { } entered)
+                FollowTrial(entered);
             if (id != trial.Duty) { Pause("Вход в другое задание."); return; }
             if (phase == Phase.Looting) { LootTick(); return; }
             if (phase != Phase.Fighting)
@@ -162,7 +233,7 @@ public sealed unsafe partial class Plugin
             return;
         }
         mismatchedSince = null;
-        if (leader && Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
+        if (!GearRun && leader && Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
         var finder = ContentsFinder.Instance();
         if (finder == null) { if (elapsed > 30000) Pause("Duty Finder недоступен."); return; }
         ref var q = ref finder->QueueInfo;
@@ -190,7 +261,7 @@ public sealed unsafe partial class Plugin
             {
                 FollowTrial(selected);
                 cycle.ConfirmedDuty = selected.Duty;
-                if (Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
+                if (!GearRun && Progress.Complete(team, Owners)) { Stop("Все получили маунта."); return; }
             }
             if (q.QueueState == QueueState.Accepted)
             {
@@ -218,16 +289,11 @@ public sealed unsafe partial class Plugin
             addon->FireCallback(1, &value, true);
             return;
         }
-        if (phase == Phase.Waiting && q.QueueState == QueueState.Queued)
+        if (q.QueueState == QueueState.Queued && (phase == Phase.Waiting || (!leader && phase == Phase.Submitted)))
         {
-            uint queued = 0;
-            foreach (var entry in q.QueuedEntries)
-            {
-                if (entry.ContentType == ContentsType.None || entry.Id == 0) continue;
-                if (entry.ContentType != ContentsType.Regular || queued != 0) { queued = 0; break; }
-                queued = entry.Id;
-            }
-            if (queued != 0 && cycle.ResolveTrial(trials, trial, leader, queued) is { } queuedTrial)
+            var queued = SingleQueuedDuty(finder);
+            if (queued != 0 && (phase == Phase.Waiting || queued != trial.Duty) &&
+                cycle.ResolveTrial(trials, trial, leader, queued) is { } queuedTrial)
             {
                 if (!leader) FollowTrial(queuedTrial);
                 Set(Phase.Submitted, "Ожидаю готовности задания.");
@@ -272,6 +338,7 @@ public sealed unsafe partial class Plugin
 
     void Cleared(IDutyStateEventArgs e)
     {
+        clearedDuty = e.ContentFinderCondition.RowId;
         if (victory || e.ContentFinderCondition.RowId != trial.Duty ||
             (phase != Phase.Fighting && !(phase == Phase.Paused && beforePause == Phase.Fighting) &&
              !(Bound && phase is Phase.Accepted or Phase.Submitted))) return;
@@ -323,19 +390,26 @@ public sealed unsafe partial class Plugin
         if (item.RollResult != RollResult.UnAwarded || item.RollState is RollState.Rolled or RollState.Unavailable) return null;
         if (cycle.Sent.TryGetValue(key, out var at))
             return Now - at > 5000 ? "Нет подтверждения броска. Проверьте окно добычи." : "Ожидаю подтверждения броска.";
-        bool target = item.ItemId == trial.Item;
+        uint id = item.ItemId % 1000000;
+        bool target = id == trial.Item;
         bool owned = target && (Owners.Contains(self) || HaveItem());
         bool isMount = target;
-        if (!target && cfg.AutoGreed)
+        if (!target)
         {
-            var row = gameData.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(item.ItemId % 1000000);
-            isMount = row == null || row.Value.ItemAction.ValueNullable?.Action.RowId == 1322;
+            var row = gameData.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(id);
+            if (row == null) return "Неизвестный предмет. Бросьте вручную.";
+            if (row.Value.ItemAction.ValueNullable is { } action && action.Action.RowId == 1322)
+            {
+                isMount = true;
+                owned = PlayerState.Instance()->IsMountUnlocked(action.Data[0]) ||
+                    Inventory.Instance()->GetInventoryItemCount(id) > 0;
+            }
         }
-        var choice = Cycle.Decide(trial.Item, item.ItemId, owned, cfg.AutoNeed, cfg.AutoPass,
+        var choice = Cycle.Decide(trial.Item, id, owned, cfg.AutoNeed, cfg.OtherLoot ?? Choice.None,
             item.RollState == RollState.UpToNeed && item.LootMode == LootMode.Normal,
             item.RollState is RollState.UpToNeed or RollState.UpToGreed or RollState.UpToPass,
             item.RollResult == RollResult.UnAwarded, false, Inventory.Instance()->GetEmptySlotsInBag() > 0,
-            cfg.AutoGreed, item.RollState is RollState.UpToNeed or RollState.UpToGreed, isMount);
+            item.RollState is RollState.UpToNeed or RollState.UpToGreed, isMount);
         if (choice == Choice.None || roll == null || slot >= 16)
             return "Нужен ручной бросок. Проверьте варианты броска и место в сумке.";
         if (item.ItemId != key.Item || item.ChestObjectId != key.Chest || item.ChestItemIndex != key.Index ||
@@ -349,7 +423,8 @@ public sealed unsafe partial class Plugin
         };
         roll(loot, result, (uint)slot);
         if (choice == Choice.Greed) return "Отправлен Greed.";
-        return choice == Choice.Need ? "Отправлен Need на " + trial.Reward : "Отправлен Pass.";
+        if (choice == Choice.Need) return target ? "Отправлен Need на " + trial.Reward : "Отправлен Need.";
+        return "Отправлен Pass.";
     }
 
     bool OthersLeft()

@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace MountLoop;
 
-internal enum Choice { None, Need, Pass, Greed }
+public enum Choice { None, Need, Pass, Greed }
 internal enum CommenceOwner { Local, YesAlready, Unknown }
 internal readonly record struct LootKey(uint Chest, uint Index, uint Item);
 
@@ -34,15 +34,21 @@ internal sealed class Cycle
     internal CommenceOwner Owner;
     internal long? ReadySince;
 
-    internal static Choice Decide(uint target, uint item, bool owned, bool need, bool pass,
+    internal static Choice Decide(uint target, uint item, bool owned, bool autoMount, Choice other,
         bool allowsNeed, bool allowsPass, bool unrolled, bool sent, bool space,
-        bool greed = false, bool allowsGreed = false, bool isMount = false)
+        bool allowsGreed = false, bool isMount = false)
     {
         if (!unrolled || sent || item is 0 or uint.MaxValue || target == 0) return Choice.None;
-        if (target != item && greed && !isMount && allowsGreed)
-            return space ? Choice.Greed : Choice.None;
-        if (target != item || owned) return pass && allowsPass ? Choice.Pass : Choice.None;
-        return Progress.CanNeed(target, item, need, owned, allowsNeed, unrolled, sent, space) ? Choice.Need : Choice.None;
+        if (item == target || isMount)
+        {
+            if (!autoMount) return Choice.None;
+            if (owned) return allowsPass ? Choice.Pass : Choice.None;
+            return item == target && allowsNeed && space ? Choice.Need : Choice.None;
+        }
+        if (other == Choice.Pass && allowsPass) return Choice.Pass;
+        if (!space) return Choice.None;
+        if (other == Choice.Need && allowsNeed) return Choice.Need;
+        return (other is Choice.Need or Choice.Greed) && allowsGreed ? Choice.Greed : Choice.None;
     }
 
     internal static bool Distributed(bool awarded, float time) => awarded && time <= 0;

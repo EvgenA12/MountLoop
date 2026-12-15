@@ -5,6 +5,12 @@ namespace MountLoop;
 
 public sealed unsafe partial class Plugin
 {
+    bool previewing;
+    long nextOwnership;
+    uint checkedItem;
+    ulong checkedPlayer;
+    static string LootName(Choice choice) => choice == Choice.None ? "Вручную" : choice.ToString();
+
     void Draw()
     {
         if (!open) return;
@@ -13,9 +19,16 @@ public sealed unsafe partial class Plugin
         try
         {
             if (!shown) return;
-            if (Running ? !leader : !IsLeader())
+            var actual = !Running && Bound ? CurrentTrial() : null;
+            if (!Running && !Bound && previewing)
+            {
+                trial = trials.Find(t => t.Duty == cfg.Duty) ?? trials.First();
+                previewing = false;
+            }
+            if (actual != null) { trial = actual; previewing = true; }
+            if (!Bound && (Running ? !leader : !IsLeader()))
                 ImGui.TextWrapped("Бой выбирается автоматически по заявке лидера. Отметки относятся к показанному бою.");
-            ImGui.BeginDisabled(Running);
+            ImGui.BeginDisabled(Running || actual != null);
             ImGui.SetNextItemWidth(-1);
             if (ImGui.BeginCombo("##trial", trial.Name))
             {
@@ -27,16 +40,32 @@ public sealed unsafe partial class Plugin
                     }
                 ImGui.EndCombo();
             }
-            ImGui.TextUnformatted(trial.Reward + "   /   Unrestricted Party");
+            ImGui.EndDisabled();
+            ImGui.BeginDisabled(Running);
+            ImGui.TextUnformatted(trial.Reward + (Bound ? "" : "   /   Unrestricted Party"));
             if (ImGui.Checkbox("Подходить к сундуку через vnavmesh (лидер)", ref cfg.Walk)) Save();
             ImGui.EndDisabled();
-            if (ImGui.Checkbox("Авто-Need только на выбранного маунта", ref cfg.AutoNeed)) Save();
-            if (ImGui.Checkbox("Pass на остальной лут и уже полученного маунта", ref cfg.AutoPass)) Save();
-            if (ImGui.Checkbox("Авто-Greed кроме маунтов (приоритет над Pass)", ref cfg.AutoGreed)) Save();
+            if (ImGui.Checkbox("Маунт — Need, если нет, и Pass, если уже есть", ref cfg.AutoNeed)) Save();
+            ImGui.SetNextItemWidth(165);
+            if (ImGui.BeginCombo("Остальная добыча", LootName(cfg.OtherLoot ?? Choice.None)))
+            {
+                foreach (var mode in new[] { Choice.Pass, Choice.Greed, Choice.Need, Choice.None })
+                    if (ImGui.Selectable(LootName(mode), cfg.OtherLoot == mode))
+                    { cfg.OtherLoot = mode; Save(); }
+                ImGui.EndCombo();
+            }
+            if (cfg.OtherLoot == Choice.Need) ImGui.TextWrapped("Если Need недоступен, используется Greed.");
             if (ImGui.Checkbox("Авто-Commence с проверкой YesAlready", ref cfg.AutoCommence)) Save();
             if (ImGui.Checkbox("Выбрать босса и включить автоатаку", ref cfg.AutoPull)) Save();
-            if ((cfg.AutoNeed || cfg.AutoPass || cfg.AutoGreed) && roll == null) ImGui.TextWrapped("Автоброски недоступны. Распределите добычу вручную.");
+            if ((cfg.AutoNeed || cfg.OtherLoot != Choice.None) && roll == null) ImGui.TextWrapped("Автоброски недоступны. Распределите добычу вручную.");
             ImGui.Separator();
+            if (!Running && player.IsLoaded && (checkedItem != trial.Item || checkedPlayer != player.ContentId || Now >= nextOwnership))
+            {
+                nextOwnership = Now + 1000;
+                checkedItem = trial.Item;
+                checkedPlayer = player.ContentId;
+                SyncSelf(refresh: true);
+            }
             var roster = Running ? team : Members();
             ImGui.TextUnformatted($"Получили   {roster.Count(m => Owners.Contains(m.Id))} / {roster.Length}     •     Побед   {runs}");
             foreach (var m in roster)
@@ -61,11 +90,20 @@ public sealed unsafe partial class Plugin
                 if (phase == Phase.Fighting) ImGui.TextUnformatted(module ? "BMR • модуль активен" : "BMR • нет активного модуля");
                 if (phase == Phase.Looting && ImGui.Button("Сундуки проверены, лут разобран")) manualClear = true;
             }
-            else if (Bound) DrawControls();
+            else if (Bound)
+            {
+                ImGui.BeginDisabled(actual == null);
+                if (ImGui.Button("Включить", new Vector2(160, 32))) Start(true);
+                ImGui.EndDisabled();
+                ImGui.SameLine();
+                ImGui.TextUnformatted(actual == null ? "Duty не поддерживается или загружается" : "Только текущий Duty");
+                DrawControls();
+            }
             else if (ImGui.Button("Запустить", new Vector2(160, 32))) Start();
             ImGui.TextWrapped(status);
             ImGui.Separator();
-            ImGui.TextWrapped("Ручной выход не останавливает фарм. Для остановки используйте /mountloop stop. После паузы — /mountloop resume.");
+            if (Running && currentOnly) ImGui.TextWrapped("После выхода плагин остановится без повторной регистрации.");
+            else ImGui.TextWrapped("Ручной выход не останавливает фарм. Для остановки используйте /mountloop stop. После паузы — /mountloop resume.");
         }
         finally { ImGui.End(); }
     }

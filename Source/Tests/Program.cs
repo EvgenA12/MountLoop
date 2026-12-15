@@ -7,6 +7,17 @@ var follow = new Cycle();
 Test(follow.ResolveTrial([a,b], a, false, 2) == b);
 Test(follow.ResolveTrial([a,b], a, true, 2) == null);
 Test(follow.ResolveTrial([a,b], a, false, 3) == null);
+var saved = new Dictionary<uint, HashSet<ulong>> { [a.Item] = [10,11], [b.Item] = [12] };
+var selected = follow.ResolveTrial([a,b], a, false, b.Duty)!;
+var marks = Progress.OwnersFor(saved, selected);
+Test(marks.SetEquals([12]));
+Test(Progress.SyncOwner(marks, 10, true, true) && marks.SetEquals([10,12]));
+Test(!Progress.SyncOwner(marks, 10, true, true));
+Test(Progress.OwnersFor(saved, a).SetEquals([10,11]));
+Test(Progress.SyncOwner(marks, 10, false, true) && marks.SetEquals([12]));
+Test(Progress.OwnersFor(saved, b).SetEquals([12]));
+Test(Progress.OwnersFor(saved, new Trial(3,13,23,"C","Z")).Count == 0);
+Test(!Progress.SyncOwner(marks, 0, true, true));
 follow.ConfirmedDuty = 2;
 Test(follow.ResolveTrial([a,b], b, false, 1) == null);
 Test(follow.ResolveTrial([a,b], b, false, 2) == b);
@@ -34,7 +45,7 @@ Test(!Progress.CanNeed(7844,7844,true,false,true,true,true,true));
 Test(!Progress.CanNeed(7844,7844,true,false,true,true,false,false));
 Choice Decide(uint id, bool own = false, bool canNeed = true, bool canPass = true, bool unrolled = true,
     bool sent = false, bool space = true, bool need = true, bool pass = true) =>
-    Cycle.Decide(7844, id, own, need, pass, canNeed, canPass, unrolled, sent, space);
+    Cycle.Decide(7844, id, own, need, pass ? Choice.Pass : Choice.None, canNeed, canPass, unrolled, sent, space);
 Test(Decide(7844) == Choice.Need);
 Test(Decide(7844, own:true) == Choice.Pass);
 Test(Decide(7844, canNeed:false) == Choice.None);
@@ -78,18 +89,25 @@ Test(!Cycle.StableExit(false, 100, ref outside));
 Test(!Cycle.StableExit(true, 1500, ref outside) && outside == null);
 Test(!Cycle.StableExit(false, 3000, ref outside));
 Test(Cycle.StableExit(false, 5000, ref outside));
-Choice Greed(uint item, bool mount = false, bool owned = false, bool allowed = true,
-    bool pass = true, bool space = true, bool sent = false) =>
-    Cycle.Decide(7844, item, owned, true, pass, true, true, true, sent, space, true, allowed, mount);
-Test(Greed(9845) == Choice.Greed);
-Test(Greed(9845, pass:false) == Choice.Greed);
-Test(Greed(9845, mount:true) == Choice.Pass);
-Test(Greed(9845, mount:true, pass:false) == Choice.None);
-Test(Greed(7844) == Choice.Need);
-Test(Greed(7844, owned:true) == Choice.Pass);
-Test(Greed(9845, allowed:false) == Choice.Pass);
-Test(Greed(9845, space:false) == Choice.None);
-Test(Greed(9845, sent:true) == Choice.None);
+Choice Roll(uint item, Choice mode = Choice.Need, bool mount = false, bool owned = false,
+    bool canNeed = true, bool greed = true, bool space = true, bool sent = false, bool autoMount = true) =>
+    Cycle.Decide(7844, item, owned, autoMount, mode, canNeed, true, true, sent, space, greed, mount);
+Test(Roll(9845, Choice.Greed) == Choice.Greed);
+Test(Roll(9845, Choice.Greed, greed:false) == Choice.None);
+Test(Roll(9845, mount:true) == Choice.None);
+Test(Roll(9845, mount:true, owned:true) == Choice.Pass);
+Test(Roll(7844, Choice.Greed) == Choice.Need);
+Test(Roll(7844, Choice.Greed, owned:true) == Choice.Pass);
+Test(Roll(9845, canNeed:false) == Choice.Greed);
+Test(Roll(9845, space:false) == Choice.None);
+Test(Roll(9845, sent:true) == Choice.None);
+Test(Roll(9845) == Choice.Need && Roll(7844, owned:true) == Choice.Pass);
+Test(Roll(7844, autoMount:false, owned:true) == Choice.None);
+Test(Roll(7844, canNeed:false) == Choice.None);
+Test(Roll(9845, autoMount:false) == Choice.Need);
+Test(Roll(9845, Choice.None) == Choice.None);
+Test(Roll(9845, canNeed:false, greed:false) == Choice.None);
+Test(Roll(7844, owned:true, space:false) == Choice.Pass);
 var controls = new Cycle();
 Test(controls.AutoMovement && controls.AutoRotation);
 controls.AutoMovement = false;

@@ -3,11 +3,11 @@
     "Author": "MountLoop",
     "Name": "MountLoop",
     "InternalName": "MountLoop",
-    "AssemblyVersion": "0.2.3.0",
+    "AssemblyVersion": "0.2.4.0",
     "Description": "/mountloop — выбор испытания, состав группы и запуск. Требуются Boss Mod Reborn и Rotation Solver Reborn.",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
-    "Changelog": "В Duty рядом расположены переключатели ротации RSR и движения BMR. Подписи показывают доступное действие.",
+    "Changelog": "Автовыбор и сохранение испытания по заявке лидера, восстановление отметок группы и проверка своего маунта. Добавлены запуск внутри Duty и выбор броска за остальную добычу.",
     "LoadRequiredState": 0,
     "LoadSync": false,
     "CanUnloadAsync": false,
@@ -15,7 +15,7 @@
     "Punchline": "Повторные заходы на Extreme для сбора маунтов.",
     "AcceptsFeedback": true,
     "RepoUrl": "https://github.com/EvgenA12/MountLoop",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.3.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.3.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.4.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/EvgenA12/MountLoop/main/releases/MountLoop-0.2.4.zip"
   }
 ]
